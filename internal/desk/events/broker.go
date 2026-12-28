@@ -187,6 +187,25 @@ func (b *EventBroker) ObserveRev(rev int64) {
 	}
 }
 
+// LastRev returns the highest desk revision observed by the broker in memory.
+func (b *EventBroker) LastRev() int64 {
+	if b == nil {
+		return 0
+	}
+	return b.lastRev.Load()
+}
+
+// LastRev returns the highest desk revision observed by the active broker.
+func (a *Hub) LastRev() int64 {
+	if a == nil {
+		return 0
+	}
+	if b := a.Current(); b != nil {
+		return b.LastRev()
+	}
+	return 0
+}
+
 func buildUpdateMessage(ev StreamEvent) *sse.Message {
 	if ev.Kind == "" {
 		ev.Kind = "revision"
@@ -356,6 +375,7 @@ func (b *EventBroker) ServeTopic(w http.ResponseWriter, r *http.Request, topic s
 	rc := http.NewResponseController(w)
 	pgops.LogNonFatalErr("sse.clear_write_deadline", rc.SetWriteDeadline(time.Time{}), http.ErrNotSupported)
 	w.Header().Set("X-Accel-Buffering", "no")
+	w.Header().Set("Cache-Control", "no-cache")
 
 	sess, err := sse.Upgrade(w, r)
 	if err != nil {
@@ -363,7 +383,6 @@ func (b *EventBroker) ServeTopic(w http.ResponseWriter, r *http.Request, topic s
 		http.Error(w, "Поток событий не поддерживается", http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Cache-Control", "no-cache")
 
 	writer := &deadlineMessageWriter{
 		inner:   sess,

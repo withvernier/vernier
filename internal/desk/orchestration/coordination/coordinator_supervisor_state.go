@@ -138,6 +138,11 @@ func (s *DeskCoordinatorSupervisor) publishCoordinatorEvent(kind string, dispatc
 	if s.app == nil {
 		return
 	}
+	if kind == "coordinator_log" {
+		rev := s.app.LastObservedRev()
+		s.app.PublishEvent(StreamEvent{Rev: rev, Kind: kind, Request: dispatchID, Private: true})
+		return
+	}
 	var rev int64
 	s.withDB(func(ctx context.Context, q *dbgen.Queries) {
 		var err error
