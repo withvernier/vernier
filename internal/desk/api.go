@@ -132,7 +132,8 @@ func registerCoreFeatureRoutes(reg *RouteRegistry) {
 			return a.workspace.Execute(ctx, project, repo, in)
 		})
 	})
-	reg.MustRegisterMux("review-artifacts", registerReviewArtifactsMux)
+	reg.MustRegisterAPI("review-artifacts", registerReviewArtifactsAPI)
+	reg.MustRegisterMux("review-artifacts-content", registerReviewArtifactsMux)
 	reg.MustRegisterMux("backup", registerBackupMux)
 }
 
@@ -172,11 +173,12 @@ func reviewArtifacts(a *App) *artifacts.Service {
 	return &artifacts.Service{DB: a.db}
 }
 
+func registerReviewArtifactsAPI(api huma.API, a *App) {
+	artifacts.RegisterAPI(api, func() *artifacts.Service { return reviewArtifacts(a) })
+}
+
 func registerReviewArtifactsMux(mux *http.ServeMux, a *App) {
-	service := reviewArtifacts(a)
-	mux.HandleFunc("POST /api/review-artifacts", service.Create)
-	mux.HandleFunc("GET /api/review-artifacts", service.List)
-	mux.HandleFunc("GET /api/review-artifacts/{id}/content", service.Content)
+	mux.HandleFunc("GET /api/review-artifacts/{id}/content", reviewArtifacts(a).Content)
 }
 
 func isReviewArtifactContentPath(path string) bool { return artifacts.IsContentPath(path) }
@@ -400,8 +402,8 @@ func registerHunkNotesAPI(a *App, api huma.API) {
 		},
 	})
 }
-func mountPluginsMux(mux *http.ServeMux, a *App) {
-	plugindesk.MountMux(mux, func() (*plugindesk.Runtime, error) { return pluginsFor(a) })
+func mountPluginsAPI(api huma.API, a *App) {
+	plugindesk.RegisterAPI(api, func() (*plugindesk.Runtime, error) { return pluginsFor(a) })
 }
 
 type appTelegramActions struct {

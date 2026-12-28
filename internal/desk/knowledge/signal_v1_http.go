@@ -17,7 +17,10 @@ import (
 	"vernier/internal/security"
 )
 
-const signalV1MaxBody = 128 << 10
+const (
+	SignalV1MaxBody = 128 << 10
+	signalV1MaxBody = SignalV1MaxBody
+)
 
 var signalV1Bearer = regexp.MustCompile(`^(?i:Bearer) +([A-Za-z0-9._~+/-]+=*)$`)
 
@@ -94,10 +97,13 @@ func signalV1ScopeMatches(query url.Values, key, expected string) bool {
 	return !present || (len(values) == 1 && values[0] == expected)
 }
 
-type signalV1HTTPReceipt struct {
+// SignalV1HTTPReceipt is the JSON receipt returned by POST /api/signals.
+type SignalV1HTTPReceipt struct {
 	Status SignalV1Status `json:"status"`
 	Head   string         `json:"head,omitempty"`
 }
+
+type signalV1HTTPReceipt = SignalV1HTTPReceipt
 
 func (h signalV1HTTP) receive(w http.ResponseWriter, r *http.Request, scope SignalV1Scope) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, signalV1MaxBody))
