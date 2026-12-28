@@ -18,6 +18,7 @@ import (
 
 const (
 	telegramActionCardCmd     = "decide_card"
+	telegramProposalCmd       = "decide_proposal"
 	telegramMethodAckCallback = "telegram/ack_callback"
 	maxPendingA1Questions     = 5
 	telegramA1SwipeHint       = "↩️ Чтобы ответить на вопрос A1, сделайте свайп-ответ на сообщение агента (или напишите: ответ #ID текст)."
@@ -62,6 +63,10 @@ func (b *TelegramBridge) ackCallbackResult(ctx context.Context, ev TelegramInbou
 		if id := strings.TrimPrefix(strings.TrimSpace(ev.ReviewID), "card:"); id != "" {
 			decisionKey = "card:" + id
 		}
+	} else if strings.EqualFold(strings.TrimSpace(ev.Command), telegramProposalCmd) {
+		if lid := strings.TrimSpace(ev.LetterID); lid != "" {
+			decisionKey = "p:" + lid
+		}
 	} else if qKey := questionCallbackDecisionKey(ev); qKey != "" {
 		decisionKey = qKey
 	} else if rid := strings.TrimSpace(ev.ReviewID); rid != "" && ev.Rev > 0 {
@@ -76,6 +81,8 @@ func (b *TelegramBridge) ackCallbackResult(ctx context.Context, ev TelegramInbou
 	} else if accepted {
 		if strings.EqualFold(strings.TrimSpace(ev.Command), telegramActionCardCmd) && strings.EqualFold(strings.TrimSpace(ev.Action), "dismiss") {
 			ackText = "Отклонено"
+		} else if strings.EqualFold(strings.TrimSpace(ev.Command), telegramProposalCmd) {
+			ackText = map[bool]string{true: "Отклонено", false: "Принято в работу"}[strings.EqualFold(strings.TrimSpace(ev.Action), "dismiss")]
 		} else if isQuestionCallbackEvent(ev) {
 			ackText = "Ответ принят"
 		} else if strings.EqualFold(strings.TrimSpace(ev.Action), "return") && ev.AwaitingReason {
@@ -117,6 +124,12 @@ type TelegramCardDeskActions interface {
 	DecideActionCard(ctx context.Context, cardID int64, decision string) (string, error)
 }
 
+// TelegramProposalDeskActions is an optional extension of TelegramDeskActions
+// providing remote take/dismiss decisions on pending proposal letters.
+type TelegramProposalDeskActions interface {
+	DecideProposal(ctx context.Context, letterID, rev int64, action string) (string, error)
+}
+
 type telegramFlatNotifyEvent struct {
 	EventType   string   `json:"event_type"`
 	TaskKey     string   `json:"task_key,omitempty"`
@@ -127,6 +140,7 @@ type telegramFlatNotifyEvent struct {
 	Recommended int      `json:"recommended,omitempty"`
 	DeepLinkURI string   `json:"deep_link_uri,omitempty"`
 	ReviewID    string   `json:"review_id,omitempty"`
+	LetterID    string   `json:"letter_id,omitempty"`
 	Rev         int64    `json:"rev,omitempty"`
 	QuestionID  string   `json:"question_id,omitempty"`
 	ChatType    string   `json:"chat_type,omitempty"`
@@ -140,6 +154,7 @@ func buildTelegramFlatNotifyEvent(ev pluginapi.NotifyEvent) telegramFlatNotifyEv
 		GateLevel:   strings.TrimSpace(ev.Attributes["gate_level"]),
 		DeepLinkURI: strings.TrimSpace(ev.DeepLink),
 		ReviewID:    strings.TrimSpace(ev.Attributes["review_id"]),
+		LetterID:    strings.TrimSpace(ev.Attributes["letter_id"]),
 		Rev:         max(rev, 0),
 		QuestionID:  strings.TrimSpace(ev.Attributes["question_id"]),
 		ChatType:    strings.TrimSpace(ev.Attributes["chat_type"]),
@@ -366,6 +381,38 @@ func (b *TelegramBridge) handleDecideCardCommand(ctx context.Context, cmd plugin
 		return fmt.Sprintf("✅ Карточка #%d принята.", cardID), nil
 	}
 	return fmt.Sprintf("❌ Карточка #%d отклонена.", cardID), nil
+}
+
+func (b *TelegramBridge) handleDecideProposalCommand(ctx context.Context, cmd pluginapi.IngressCommand) (string, error) {
+	chatType := strings.ToLower(strings.TrimSpace(cmd.ChatType))
+	if !b.policy.AllowRemoteDecisions || len(b.policy.AllowedUsers) != 1 || chatType != "private" {
+		return "", fmt.Errorf("%w: proposal decisions require allow_remote_decisions=true, single allowed user, and private chat", plugins.ErrIngressDecisionForbidden)
+	}
+	ev, _ := ctx.Value(telegramEventCtxKey{}).(TelegramInboundEvent)
+	letterID, err := strconv.ParseInt(strings.TrimSpace(ev.LetterID), 10, 64)
+	if err != nil || letterID <= 0 {
+		return "", errors.New("telegram bridge: decide_proposal requires positive letter_id")
+	}
+	rev := cmp.Or(ev.Rev, cmd.Rev)
+	action := strings.ToLower(strings.TrimSpace(cmp.Or(ev.Action, cmd.Text)))
+	if rev <= 0 || (action != "take" && action != "dismiss") {
+		return "", errors.New("telegram bridge: decide_proposal requires positive rev and action take|dismiss")
+	}
+	propActions, ok := b.actions.(TelegramProposalDeskActions)
+	if !ok {
+		return "", errors.New("управление предложениями недоступно")
+	}
+	reply, err := propActions.DecideProposal(ctx, letterID, rev, action)
+	if err != nil {
+		return "", err
+	}
+	if text := strings.TrimSpace(reply); text != "" {
+		return text, nil
+	}
+	if action == "take" {
+		return fmt.Sprintf("✅ Предложение #%d принято в работу.", letterID), nil
+	}
+	return fmt.Sprintf("❌ Предложение #%d отклонено.", letterID), nil
 }
 
 func partitionPublicPendingItems(items []TelegramPendingItem, maxA1 int) (a4, a3, a2, a1 []TelegramPendingItem, totalA1 int) {

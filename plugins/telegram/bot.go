@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
@@ -31,6 +32,7 @@ const (
 	RedactionSummary          = "summary"
 	RedactionMetadataOnly     = "metadata_only"
 	CallbackPrefix            = "vrn:d:"
+	ProposalCallbackPrefix    = "p:"
 	DefaultRequestTimeout     = 15 * time.Second
 	DefaultPollTimeoutSeconds = 25
 
@@ -91,109 +93,101 @@ func ReadSecretsFromReader(r io.Reader) (map[string]string, error) {
 	return secrets, nil
 }
 
-// APIError represents a token-scrubbed Telegram Bot API failure.
-type APIError struct {
-	StatusCode int
-	Retryable  bool
-	RetryAfter time.Duration
-	Message    string
-}
+type (
+	// APIError represents a token-scrubbed Telegram Bot API failure.
+	APIError struct {
+		StatusCode int
+		Retryable  bool
+		RetryAfter time.Duration
+		Message    string
+	}
+	BotUser struct {
+		ID        int64  `json:"id"`
+		IsBot     bool   `json:"is_bot,omitempty"`
+		FirstName string `json:"first_name,omitempty"`
+		Username  string `json:"username,omitempty"`
+	}
+	Chat struct {
+		ID       int64  `json:"id"`
+		Type     string `json:"type"`
+		Title    string `json:"title,omitempty"`
+		Username string `json:"username,omitempty"`
+	}
+	Message struct {
+		MessageID      int64           `json:"message_id"`
+		From           *BotUser        `json:"from,omitempty"`
+		Chat           Chat            `json:"chat"`
+		Date           int64           `json:"date,omitempty"`
+		Text           string          `json:"text,omitempty"`
+		Caption        string          `json:"caption,omitempty"`
+		ReplyToMessage *Message        `json:"reply_to_message,omitempty"`
+		Photo          json.RawMessage `json:"photo,omitempty"`
+		Document       json.RawMessage `json:"document,omitempty"`
+		Voice          json.RawMessage `json:"voice,omitempty"`
+		Audio          json.RawMessage `json:"audio,omitempty"`
+		Video          json.RawMessage `json:"video,omitempty"`
+		VideoNote      json.RawMessage `json:"video_note,omitempty"`
+		Sticker        json.RawMessage `json:"sticker,omitempty"`
+		Animation      json.RawMessage `json:"animation,omitempty"`
+	}
+	CallbackQuery struct {
+		ID      string   `json:"id"`
+		From    BotUser  `json:"from"`
+		Message *Message `json:"message,omitempty"`
+		Data    string   `json:"data,omitempty"`
+	}
+	TelegramUpdate struct {
+		UpdateID      int64          `json:"update_id"`
+		Message       *Message       `json:"message,omitempty"`
+		CallbackQuery *CallbackQuery `json:"callback_query,omitempty"`
+	}
+	InlineKeyboardButton struct {
+		Text         string `json:"text"`
+		CallbackData string `json:"callback_data,omitempty"`
+		URL          string `json:"url,omitempty"`
+	}
+	InlineKeyboardMarkup struct {
+		InlineKeyboard [][]InlineKeyboardButton `json:"inline_keyboard"`
+	}
+	SendMessageParams struct {
+		ChatID                string
+		Text                  string
+		ParseMode             string
+		ReplyToMessageID      int64
+		ReplyMarkup           *InlineKeyboardMarkup
+		DisableWebPagePreview bool
+	}
+	NotifyEvent struct {
+		EventType   string   `json:"event_type"`
+		TaskKey     string   `json:"task_key,omitempty"`
+		GateLevel   string   `json:"gate_level,omitempty"`
+		Title       string   `json:"title,omitempty"`
+		Summary     string   `json:"summary,omitempty"`
+		Options     []string `json:"options,omitempty"`
+		Recommended int      `json:"recommended,omitempty"`
+		DeepLinkURI string   `json:"deep_link_uri,omitempty"`
+		ReviewID    string   `json:"review_id,omitempty"`
+		LetterID    string   `json:"letter_id,omitempty"`
+		Rev         int64    `json:"rev,omitempty"`
+		QuestionID  string   `json:"question_id,omitempty"`
+		ChatType    string   `json:"chat_type,omitempty"`
+	}
+	// BotClient is a pinned HTTPS Telegram Bot API client.
+	BotClient struct {
+		baseURL, token string
+		timeout        time.Duration
+		http           *http.Client
+		maxRetries     int
+		baseBackoff    time.Duration
+		sleepFn        func(context.Context, time.Duration) error
+	}
+)
 
 func (e *APIError) Error() string {
 	if e == nil {
 		return ""
 	}
 	return e.Message
-}
-
-type BotUser struct {
-	ID        int64  `json:"id"`
-	IsBot     bool   `json:"is_bot,omitempty"`
-	FirstName string `json:"first_name,omitempty"`
-	Username  string `json:"username,omitempty"`
-}
-
-type Chat struct {
-	ID       int64  `json:"id"`
-	Type     string `json:"type"`
-	Title    string `json:"title,omitempty"`
-	Username string `json:"username,omitempty"`
-}
-
-type Message struct {
-	MessageID      int64           `json:"message_id"`
-	From           *BotUser        `json:"from,omitempty"`
-	Chat           Chat            `json:"chat"`
-	Date           int64           `json:"date,omitempty"`
-	Text           string          `json:"text,omitempty"`
-	Caption        string          `json:"caption,omitempty"`
-	ReplyToMessage *Message        `json:"reply_to_message,omitempty"`
-	Photo          json.RawMessage `json:"photo,omitempty"`
-	Document       json.RawMessage `json:"document,omitempty"`
-	Voice          json.RawMessage `json:"voice,omitempty"`
-	Audio          json.RawMessage `json:"audio,omitempty"`
-	Video          json.RawMessage `json:"video,omitempty"`
-	VideoNote      json.RawMessage `json:"video_note,omitempty"`
-	Sticker        json.RawMessage `json:"sticker,omitempty"`
-	Animation      json.RawMessage `json:"animation,omitempty"`
-}
-
-type CallbackQuery struct {
-	ID      string   `json:"id"`
-	From    BotUser  `json:"from"`
-	Message *Message `json:"message,omitempty"`
-	Data    string   `json:"data,omitempty"`
-}
-
-type TelegramUpdate struct {
-	UpdateID      int64          `json:"update_id"`
-	Message       *Message       `json:"message,omitempty"`
-	CallbackQuery *CallbackQuery `json:"callback_query,omitempty"`
-}
-
-type InlineKeyboardButton struct {
-	Text         string `json:"text"`
-	CallbackData string `json:"callback_data,omitempty"`
-	URL          string `json:"url,omitempty"`
-}
-
-type InlineKeyboardMarkup struct {
-	InlineKeyboard [][]InlineKeyboardButton `json:"inline_keyboard"`
-}
-
-type SendMessageParams struct {
-	ChatID                string
-	Text                  string
-	ParseMode             string
-	ReplyToMessageID      int64
-	ReplyMarkup           *InlineKeyboardMarkup
-	DisableWebPagePreview bool
-}
-
-type NotifyEvent struct {
-	EventType   string   `json:"event_type"`
-	TaskKey     string   `json:"task_key,omitempty"`
-	GateLevel   string   `json:"gate_level,omitempty"`
-	Title       string   `json:"title,omitempty"`
-	Summary     string   `json:"summary,omitempty"`
-	Options     []string `json:"options,omitempty"`
-	Recommended int      `json:"recommended,omitempty"`
-	DeepLinkURI string   `json:"deep_link_uri,omitempty"`
-	ReviewID    string   `json:"review_id,omitempty"`
-	Rev         int64    `json:"rev,omitempty"`
-	QuestionID  string   `json:"question_id,omitempty"`
-	ChatType    string   `json:"chat_type,omitempty"`
-}
-
-// BotClient is a pinned HTTPS Telegram Bot API client.
-type BotClient struct {
-	baseURL     string
-	token       string
-	timeout     time.Duration
-	http        *http.Client
-	maxRetries  int
-	baseBackoff time.Duration
-	sleepFn     func(context.Context, time.Duration) error
 }
 
 // NewBotClient constructs a BotClient strictly pinned to https://api.telegram.org.
@@ -218,11 +212,7 @@ func newBotClientWithBaseURL(baseURL, token string, requestTimeout time.Duration
 		requestTimeout = DefaultRequestTimeout
 	}
 	return &BotClient{
-		baseURL:     base,
-		token:       tok,
-		timeout:     requestTimeout,
-		maxRetries:  defaultMaxRetries,
-		baseBackoff: defaultBaseBackoff,
+		baseURL: base, token: tok, timeout: requestTimeout, maxRetries: defaultMaxRetries, baseBackoff: defaultBaseBackoff,
 		http: &http.Client{
 			Transport:     &http.Transport{MaxResponseHeaderBytes: maxResponseHeaderBytes, IdleConnTimeout: 30 * time.Second},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -292,12 +282,7 @@ func (c *BotClient) ClearReplyMarkup(ctx context.Context, chatID string, message
 	if cid == "" || messageID <= 0 {
 		return &APIError{Message: "telegram: valid chat_id and message_id are required"}
 	}
-	payload := map[string]any{
-		"chat_id":      cid,
-		"message_id":   messageID,
-		"reply_markup": InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{}},
-	}
-	return c.callJSON(ctx, "editMessageReplyMarkup", payload, nil, c.timeout)
+	return c.callJSON(ctx, "editMessageReplyMarkup", map[string]any{"chat_id": cid, "message_id": messageID, "reply_markup": InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{}}}, nil, c.timeout)
 }
 
 func (c *BotClient) GetUpdates(ctx context.Context, offset int64, timeoutSec int) ([]TelegramUpdate, error) {
@@ -482,6 +467,45 @@ func BuildDecisionKeyboard(reviewID string, rev int64, deepLinkURI string) *Inli
 	return &InlineKeyboardMarkup{InlineKeyboard: rows}
 }
 
+// BuildProposalKeyboard builds opt-in inline Take/Dismiss buttons for pending proposals.
+func BuildProposalKeyboard(letterID string, rev int64, deepLinkURI string) *InlineKeyboardMarkup {
+	id := strings.TrimSpace(letterID)
+	prefix := ProposalCallbackPrefix + id + ":" + strconv.FormatInt(rev, 10) + ":"
+	if !cardIDRe.MatchString(id) || rev <= 0 || len(prefix+"dismiss") > maxCallbackDataBytes {
+		return nil
+	}
+	rows := [][]InlineKeyboardButton{
+		{{Text: "✅ Принять в работу", CallbackData: prefix + "take"}, {Text: "❌ Отклонить", CallbackData: prefix + "dismiss"}},
+	}
+	if safeURL := sanitizeHTTPSLink(deepLinkURI); safeURL != "" {
+		rows = append(rows, []InlineKeyboardButton{{Text: "Открыть в Vernier", URL: safeURL}})
+	}
+	return &InlineKeyboardMarkup{InlineKeyboard: rows}
+}
+
+func isProposalNotifyEvent(ev NotifyEvent) bool {
+	return strings.EqualFold(strings.TrimSpace(ev.EventType), "decision.blocked") &&
+		strings.TrimSpace(ev.ReviewID) == "" && strings.TrimSpace(ev.QuestionID) == "" &&
+		cardIDRe.MatchString(strings.TrimSpace(ev.LetterID))
+}
+
+func formatCleanA2Header(ev NotifyEvent, asHTML bool) (string, bool) {
+	head := ""
+	if isProposalNotifyEvent(ev) {
+		head = "📥 Предложение #" + strings.TrimSpace(ev.LetterID)
+	} else if strings.EqualFold(strings.TrimSpace(ev.EventType), "decision.blocked") &&
+		strings.EqualFold(strings.TrimSpace(ev.GateLevel), "A2") &&
+		strings.TrimSpace(ev.TaskKey) == "" && strings.TrimSpace(ev.ReviewID) == "" {
+		head = "📋 Требуется решение (A2)"
+	} else {
+		return "", false
+	}
+	if asHTML {
+		return "<b>" + html.EscapeString(head) + "</b>", true
+	}
+	return head, true
+}
+
 // FormatNotifyMessage formats a Vernier notification according to redaction_mode.
 func FormatNotifyMessage(ev NotifyEvent, redactionMode string) string {
 	if isQuestionNotifyEvent(ev) {
@@ -509,6 +533,9 @@ func FormatNotifyMessage(ev NotifyEvent, redactionMode string) string {
 func formatNotifyPlainHeader(ev NotifyEvent) string {
 	if isActionCardEvent(ev) {
 		return formatActionCardPlainHeader(ev)
+	}
+	if clean, ok := formatCleanA2Header(ev, false); ok {
+		return clean
 	}
 	var parts []string
 	for _, s := range []string{ev.TaskKey, ev.EventType, ev.GateLevel} {

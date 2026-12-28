@@ -124,6 +124,7 @@ type InboundEvent struct {
 	TaskKey          string `json:"task_key,omitempty"`
 	QuestionID       string `json:"question_id,omitempty"`
 	ReviewID         string `json:"review_id,omitempty"`
+	LetterID         string `json:"letter_id,omitempty"`
 	Rev              int64  `json:"rev,omitempty"`
 	Action           string `json:"action,omitempty"`
 	Command          string `json:"command,omitempty"`
@@ -157,11 +158,9 @@ func NewInboundRouter(cfg PluginConfig, bot *BotClient) *InboundRouter {
 	return &InboundRouter{cfg: cfg, allowedUsers: allowed, bot: bot, taskKeyRe: keyRe, fallbackTaskRe: fbRe, corrMap: map[int64]CorrelationEntry{}, seenDecisions: map[string]struct{}{}}
 }
 
-// CanAcceptRemoteDecision returns true ONLY in an opt-in single-user private chat.
 func (r *InboundRouter) CanAcceptRemoteDecision(chatType string) bool {
 	return r != nil && r.cfg.AllowRemoteDecisions && chatType == "private" && len(r.allowedUsers) == 1
 }
-
 func (r *InboundRouter) NextOffset() int64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -170,7 +169,6 @@ func (r *InboundRouter) NextOffset() int64 {
 	}
 	return r.lastUpdateID + 1
 }
-
 func (r *InboundRouter) TrackMessage(entry CorrelationEntry) {
 	if r == nil || entry.MessageID <= 0 {
 		return
@@ -179,7 +177,6 @@ func (r *InboundRouter) TrackMessage(entry CorrelationEntry) {
 	defer r.mu.Unlock()
 	r.trackMessageLocked(entry)
 }
-
 func (r *InboundRouter) trackMessageLocked(entry CorrelationEntry) {
 	if _, exists := r.corrMap[entry.MessageID]; !exists {
 		if len(r.corrOrder) >= defaultCorrelationLimit {
@@ -228,6 +225,9 @@ func (r *InboundRouter) routeCallback(ctx context.Context, updateID int64, cb *C
 	}
 	if cardID, action, ok := parseCardCallback(cb.Data); ok {
 		return r.routeCardCallback(ctx, updateID, cb, chatID, userID, cardID, action)
+	}
+	if letterID, rev, action, ok := parseProposalCallback(cb.Data); ok {
+		return r.routeProposalCallback(ctx, updateID, cb, chatID, userID, letterID, rev, action)
 	}
 	if qid, idx, ok := ParseQuestionCallback(cb.Data); ok {
 		return r.routeQuestionCallback(ctx, updateID, cb, chatID, userID, qid, idx)
@@ -368,39 +368,37 @@ func parseDecisionCallback(data string) (string, int64, string, bool) {
 	return parts[0], rev, parts[2], true
 }
 
-type NotifySendResult struct {
-	Status     string `json:"status"`
-	ExternalID string `json:"external_id,omitempty"`
-	Error      string `json:"error,omitempty"`
-}
-
-type TelegramReplyParams struct {
-	Text                  string                `json:"text"`
-	ParseMode             string                `json:"parse_mode,omitempty"`
-	ReplyToMessageID      int64                 `json:"reply_to_message_id,omitempty"`
-	TaskKey               string                `json:"task_key,omitempty"`
-	QuestionID            string                `json:"question_id,omitempty"`
-	ReviewID              string                `json:"review_id,omitempty"`
-	Rev                   int64                 `json:"rev,omitempty"`
-	AwaitingReturnReason  bool                  `json:"awaiting_return_reason,omitempty"`
-	ReplyMarkup           *InlineKeyboardMarkup `json:"reply_markup,omitempty"`
-	DisableWebPagePreview bool                  `json:"disable_web_page_preview,omitempty"`
-}
-
-type TelegramReplyResult struct {
-	MessageID  int64  `json:"message_id"`
-	ExternalID string `json:"external_id"`
-}
-
-type TelegramPollOnceParams struct {
-	Offset         int64 `json:"offset,omitempty"`
-	TimeoutSeconds *int  `json:"timeout_seconds,omitempty"`
-}
-
-type TelegramPollOnceResult struct {
-	Events     []InboundEvent `json:"events"`
-	NextOffset int64          `json:"next_offset"`
-}
+type (
+	NotifySendResult struct {
+		Status     string `json:"status"`
+		ExternalID string `json:"external_id,omitempty"`
+		Error      string `json:"error,omitempty"`
+	}
+	TelegramReplyParams struct {
+		Text                  string                `json:"text"`
+		ParseMode             string                `json:"parse_mode,omitempty"`
+		ReplyToMessageID      int64                 `json:"reply_to_message_id,omitempty"`
+		TaskKey               string                `json:"task_key,omitempty"`
+		QuestionID            string                `json:"question_id,omitempty"`
+		ReviewID              string                `json:"review_id,omitempty"`
+		Rev                   int64                 `json:"rev,omitempty"`
+		AwaitingReturnReason  bool                  `json:"awaiting_return_reason,omitempty"`
+		ReplyMarkup           *InlineKeyboardMarkup `json:"reply_markup,omitempty"`
+		DisableWebPagePreview bool                  `json:"disable_web_page_preview,omitempty"`
+	}
+	TelegramReplyResult struct {
+		MessageID  int64  `json:"message_id"`
+		ExternalID string `json:"external_id"`
+	}
+	TelegramPollOnceParams struct {
+		Offset         int64 `json:"offset,omitempty"`
+		TimeoutSeconds *int  `json:"timeout_seconds,omitempty"`
+	}
+	TelegramPollOnceResult struct {
+		Events     []InboundEvent `json:"events"`
+		NextOffset int64          `json:"next_offset"`
+	}
+)
 
 // Plugin wires BotClient and InboundRouter to a pluginapi.Server.
 type Plugin struct {
@@ -454,7 +452,6 @@ func newPluginWithBaseURL(fdSecrets map[string]string, baseURL string) (*Plugin,
 }
 
 func (p *Plugin) Server() *pluginapi.Server { return p.server }
-
 func (p *Plugin) requireState() (PluginConfig, *BotClient, *InboundRouter, error) {
 	p.mu.RLock()
 	cfg, bot, router := p.cfg, p.bot, p.router
@@ -464,7 +461,6 @@ func (p *Plugin) requireState() (PluginConfig, *BotClient, *InboundRouter, error
 	}
 	return cfg, bot, router, nil
 }
-
 func (p *Plugin) onInitialize(ctx context.Context, init pluginapi.InitContext) error {
 	cfg, err := ConfigFromInit(init, p.fdSecrets)
 	if err != nil {
@@ -509,7 +505,6 @@ func (p *Plugin) onShutdown(_ context.Context) error {
 	}
 	return nil
 }
-
 func (p *Plugin) handleNotifySend(ctx context.Context, raw json.RawMessage) (any, error) {
 	var payload NotifySendPayload
 	if err := decodeStrictRPC(raw, &payload); err != nil || strings.TrimSpace(payload.EventType) == "" {
@@ -520,7 +515,7 @@ func (p *Plugin) handleNotifySend(ctx context.Context, raw json.RawMessage) (any
 	if err != nil {
 		return nil, err
 	}
-	kb := selectNotifyKeyboard(ev, cfg, router)
+	kb := selectNotifyKeyboardWithProposal(ev, cfg, router)
 	msgID, err := bot.SendMessage(ctx, SendMessageParams{ChatID: cfg.ChatID, Text: FormatHTMLNotifyPayload(payload, cfg.RedactionMode), ParseMode: ParseModeHTML, ReplyMarkup: kb, DisableWebPagePreview: true})
 	if err != nil {
 		status := NotifyStatusPermanentError
