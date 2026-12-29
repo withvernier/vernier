@@ -3,6 +3,7 @@ package errx
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"testing"
 )
@@ -328,5 +329,125 @@ func TestCodeOfKindOfAndHTTPStatusOf(t *testing.T) {
 	}
 	if got := HTTPStatusOf(fmt.Errorf("wrap: %w", inner)); got != http.StatusPreconditionFailed {
 		t.Fatalf("HTTPStatusOf(inner) = %d, want 412", got)
+	}
+}
+
+func TestWithParamsAndWrapSentinel(t *testing.T) {
+	t.Parallel()
+
+	var nilErr *Error
+	if nilErr.WithParams(map[string]string{"task": "VRN-1"}) != nil {
+		t.Fatal("nil *Error.WithParams must return nil")
+	}
+
+	orig := NotFound("desk.error.not_found", "Задача не найдена")
+	input := map[string]string{" task ": "VRN-1415", "   ": "ignored", "": "empty"}
+	withOne := orig.WithParams(input)
+	input[" task "] = "mutated"
+
+	if orig.Params != nil {
+		t.Fatalf("WithParams mutated original error: %v", orig.Params)
+	}
+	wantOne := map[string]string{"task": "VRN-1415"}
+	if !maps.Equal(withOne.Params, wantOne) {
+		t.Fatalf("WithParams = %v, want %v", withOne.Params, wantOne)
+	}
+	if withOne.Error() != "desk.error.not_found: Задача не найдена" {
+		t.Fatalf("Error() must remain canonical when Params are set, got %q", withOne.Error())
+	}
+
+	merged := withOne.WithParams(map[string]string{"task": "VRN-9999", "branch": "main"})
+	if !maps.Equal(withOne.Params, wantOne) {
+		t.Fatalf("second WithParams mutated base error: %v", withOne.Params)
+	}
+	wantMerged := map[string]string{"task": "VRN-9999", "branch": "main"}
+	if !maps.Equal(merged.Params, wantMerged) {
+		t.Fatalf("merged Params = %v, want %v", merged.Params, wantMerged)
+	}
+
+	if got := orig.WithParams(nil).Params; got != nil {
+		t.Fatalf("WithParams(nil) on paramless error = %v, want nil", got)
+	}
+	if got := orig.WithParams(map[string]string{"  ": "x"}).Params; got != nil {
+		t.Fatalf("WithParams(blank keys) = %v, want nil", got)
+	}
+	cloned := withOne.WithParams(nil)
+	cloned.Params["task"] = "changed"
+	if withOne.Params["task"] != "VRN-1415" {
+		t.Fatal("WithParams(nil) must isolate Params map from original")
+	}
+
+	cause := errors.New("rev 10 != 11")
+	sentinel := Conflict("desk.error.stale_snapshot", "Снимок устарел").WithParams(map[string]string{"entity": "task"})
+	wrapped := WrapSentinel(sentinel, cause).WithParams(map[string]string{"rev": "12"})
+	if !maps.Equal(sentinel.Params, map[string]string{"entity": "task"}) {
+		t.Fatalf("WrapSentinel/WithParams mutated sentinel: %v", sentinel.Params)
+	}
+	if !errors.Is(wrapped, sentinel) || !errors.Is(wrapped, cause) {
+		t.Fatal("wrapped sentinel with Params must preserve Is and Unwrap")
+	}
+	wantWrapped := map[string]string{"entity": "task", "rev": "12"}
+	if !maps.Equal(wrapped.Params, wantWrapped) {
+		t.Fatalf("wrapped sentinel Params = %v, want %v", wrapped.Params, wantWrapped)
+	}
+}
+
+func TestParamsOf(t *testing.T) {
+	t.Parallel()
+
+	var typedNil *Error
+	if got := ParamsOf(nil); got != nil {
+		t.Fatalf("ParamsOf(nil) = %v, want nil", got)
+	}
+	if got := ParamsOf(typedNil); got != nil {
+		t.Fatalf("ParamsOf(typedNil) = %v, want nil", got)
+	}
+	if got := ParamsOf(errors.New("plain")); got != nil {
+		t.Fatalf("ParamsOf(plain) = %v, want nil", got)
+	}
+	if got := ParamsOf(BadRequest("code", "msg")); got != nil {
+		t.Fatalf("ParamsOf(without params) = %v, want nil", got)
+	}
+	if got := ParamsOf(&Error{Kind: KindBadRequest, Params: map[string]string{"  ": "x"}}); got != nil {
+		t.Fatalf("ParamsOf(blank-key params) = %v, want nil", got)
+	}
+
+	inner := NotFound("desk.error.not_found", "Задача не найдена").WithParams(map[string]string{"task": "VRN-1415"})
+	got := ParamsOf(fmt.Errorf("load: %w", inner))
+	if !maps.Equal(got, map[string]string{"task": "VRN-1415"}) {
+		t.Fatalf("ParamsOf(wrapped inner) = %v", got)
+	}
+	got["task"] = "mutated"
+	if inner.Params["task"] != "VRN-1415" {
+		t.Fatal("ParamsOf must return a defensive copy")
+	}
+
+	// Non-internal outer without params falls through to inner params.
+	outerEmpty := Conflict("desk.error.conflict", "Конфликт", inner)
+	if !maps.Equal(ParamsOf(outerEmpty), map[string]string{"task": "VRN-1415"}) {
+		t.Fatalf("ParamsOf(outerEmpty) = %v, want inner params", ParamsOf(outerEmpty))
+	}
+
+	// Outer with own params takes precedence over inner params.
+	outerWithParams := Conflict("desk.error.stale_snapshot", "Устарело", inner).WithParams(map[string]string{"rev": "42"})
+	if !maps.Equal(ParamsOf(outerWithParams), map[string]string{"rev": "42"}) {
+		t.Fatalf("ParamsOf(outerWithParams) = %v, want outer params", ParamsOf(outerWithParams))
+	}
+
+	// Internal without own params fails closed and does not leak inner params.
+	if got := ParamsOf(Internal("db_panic", "", inner)); got != nil {
+		t.Fatalf("ParamsOf(Internal without params) = %v, want nil (fail-closed)", got)
+	}
+
+	// Internal with explicit own params returns those params.
+	internalExplicit := Internal("storage_ro", "Только для чтения", errors.New("ro fs")).WithParams(map[string]string{"store": "pg"})
+	if !maps.Equal(ParamsOf(internalExplicit), map[string]string{"store": "pg"}) {
+		t.Fatalf("ParamsOf(Internal explicit) = %v", ParamsOf(internalExplicit))
+	}
+
+	// Works across errors.Join chains.
+	joined := errors.Join(errors.New("first"), fmt.Errorf("second: %w", inner))
+	if !maps.Equal(ParamsOf(joined), map[string]string{"task": "VRN-1415"}) {
+		t.Fatalf("ParamsOf(joined) = %v", ParamsOf(joined))
 	}
 }

@@ -66,6 +66,7 @@ type Error struct {
 	Detail string
 	Err    error
 	Code   string
+	Params map[string]string
 }
 
 // HTTPStatus returns the HTTP status code represented by this error.
@@ -107,7 +108,44 @@ func (e *Error) WithCode(code string) *Error {
 	}
 	cp := *e
 	cp.Code = strings.TrimSpace(code)
+	cp.Params = cloneParams(e.Params)
 	return &cp
+}
+
+// WithParams returns a copy of e with params merged into Params without
+// mutating e or the caller's map. Keys are trimmed and empty keys are ignored.
+// It returns nil if e is nil.
+func (e *Error) WithParams(params map[string]string) *Error {
+	if e == nil {
+		return nil
+	}
+	cp := *e
+	cp.Params = mergeParams(e.Params, params)
+	return &cp
+}
+
+func cloneParams(src map[string]string) map[string]string {
+	return mergeParams(nil, src)
+}
+
+func mergeParams(base, extra map[string]string) map[string]string {
+	if len(base) == 0 && len(extra) == 0 {
+		return nil
+	}
+	var out map[string]string
+	for _, src := range [2]map[string]string{base, extra} {
+		for k, v := range src {
+			key := strings.TrimSpace(k)
+			if key == "" {
+				continue
+			}
+			if out == nil {
+				out = make(map[string]string, len(base)+len(extra))
+			}
+			out[key] = v
+		}
+	}
+	return out
 }
 
 func (e *Error) isInternal() bool {
@@ -146,6 +184,7 @@ func (e *Error) AsErrx() *errx.Error {
 		Kind:   toErrxKind(e.effectiveKind()),
 		Code:   strings.TrimSpace(e.Code),
 		Public: public,
+		Params: cloneParams(e.Params),
 		Cause:  e.Err,
 	}
 }
@@ -273,9 +312,22 @@ func kindFromHTTPStatus(status int) ErrorKind {
 	}
 }
 
+func fromErrxError(xe *errx.Error) *Error {
+	if xe == nil {
+		return nil
+	}
+	return &Error{
+		Kind:   fromErrxKind(xe.Kind),
+		Code:   strings.TrimSpace(xe.Code),
+		Detail: strings.TrimSpace(xe.Public),
+		Params: cloneParams(xe.Params),
+		Err:    xe.Cause,
+	}
+}
+
 // FromErrx converts an *errx.Error (or an already-structured *deskkit.Error)
 // in err's chain into a *deskkit.Error, mapping Kind, Code, Public->Detail,
-// and Cause->Err. Returns nil if err is nil or contains no structured error.
+// Params, and Cause->Err. Returns nil if err is nil or contains no structured error.
 func FromErrx(err error) *Error {
 	if err == nil {
 		return nil
@@ -284,15 +336,7 @@ func FromErrx(err error) *Error {
 	case *Error:
 		return e
 	case *errx.Error:
-		if e == nil {
-			return nil
-		}
-		return &Error{
-			Kind:   fromErrxKind(e.Kind),
-			Code:   strings.TrimSpace(e.Code),
-			Detail: strings.TrimSpace(e.Public),
-			Err:    e.Cause,
-		}
+		return fromErrxError(e)
 	}
 	if u, ok := err.(interface{ Unwrap() error }); ok {
 		return FromErrx(u.Unwrap())
@@ -307,12 +351,7 @@ func FromErrx(err error) *Error {
 	}
 	var xe *errx.Error
 	if errors.As(err, &xe) && xe != nil {
-		return &Error{
-			Kind:   fromErrxKind(xe.Kind),
-			Code:   strings.TrimSpace(xe.Code),
-			Detail: strings.TrimSpace(xe.Public),
-			Err:    xe.Cause,
-		}
+		return fromErrxError(xe)
 	}
 	return nil
 }

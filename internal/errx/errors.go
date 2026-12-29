@@ -82,11 +82,13 @@ func (k Kind) HTTPStatus() int {
 }
 
 // Error is a structured domain error carrying a category (Kind), a stable
-// machine-readable Code, a boundary-safe Public message, and an internal Cause.
+// machine-readable Code, a boundary-safe Public message, optional named
+// localization Params, and an internal Cause.
 type Error struct {
 	Kind   Kind
 	Code   string
 	Public string
+	Params map[string]string
 	Cause  error
 }
 
@@ -172,6 +174,42 @@ func Wrap(kind Kind, code, public string, cause error) *Error {
 	}
 }
 
+// WithParams returns a copy of e with params merged into Params without
+// mutating e or the caller's map. Keys are trimmed and empty keys are ignored.
+// Returns nil if e is nil.
+func (e *Error) WithParams(params map[string]string) *Error {
+	if e == nil {
+		return nil
+	}
+	cp := *e
+	cp.Params = mergeParams(e.Params, params)
+	return &cp
+}
+
+func cloneParams(src map[string]string) map[string]string {
+	return mergeParams(nil, src)
+}
+
+func mergeParams(base, extra map[string]string) map[string]string {
+	if len(base) == 0 && len(extra) == 0 {
+		return nil
+	}
+	var out map[string]string
+	for _, src := range [2]map[string]string{base, extra} {
+		for k, v := range src {
+			key := strings.TrimSpace(k)
+			if key == "" {
+				continue
+			}
+			if out == nil {
+				out = make(map[string]string, len(base)+len(extra))
+			}
+			out[key] = v
+		}
+	}
+	return out
+}
+
 // WrapSentinel clones sentinel with cause attached without mutating sentinel.
 // If sentinel is nil, it returns nil when cause is nil or a KindInternal wrapper
 // around cause otherwise.
@@ -186,6 +224,7 @@ func WrapSentinel(sentinel *Error, cause error) *Error {
 		Kind:   sentinel.Kind,
 		Code:   strings.TrimSpace(sentinel.Code),
 		Public: strings.TrimSpace(sentinel.Public),
+		Params: cloneParams(sentinel.Params),
 		Cause:  cause,
 	}
 }
@@ -308,6 +347,33 @@ func CodeOf(err error) string {
 		err = e.Cause
 	}
 	return ""
+}
+
+// ParamsOf extracts a defensive copy of the first non-empty Params map from the
+// *Error chain in err. It fails closed (returns nil) on KindInternal errors
+// without explicit Params so inner parameters cannot leak across an internal
+// error boundary.
+func ParamsOf(err error) map[string]string {
+	if err == nil {
+		return nil
+	}
+	var e *Error
+	for errors.As(err, &e) {
+		if e == nil {
+			return nil
+		}
+		if params := cloneParams(e.Params); len(params) > 0 {
+			return params
+		}
+		if e.Kind == KindInternal {
+			return nil
+		}
+		if e.Cause == nil {
+			return nil
+		}
+		err = e.Cause
+	}
+	return nil
 }
 
 // KindOf returns the Kind of the outermost *Error in err.
