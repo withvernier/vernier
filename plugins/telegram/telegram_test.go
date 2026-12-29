@@ -371,8 +371,8 @@ func TestServerNDJSONRoundTrip(t *testing.T) {
 	requests := []string{
 		fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"plugin/initialize","params":{"protocol_version":1,"plugin_id":"vrn-plugin-telegram","config":{"chat_id":"%s","allowed_user_ids":["%s"],"redaction_mode":"summary","allow_remote_decisions":false,"poll_timeout_seconds":25},"secrets":{"bot_token":"%s"}}}`, testChatID, testUserID, testBotToken),
 		`{"jsonrpc":"2.0","id":2,"method":"notify/send","params":{"event_type":"shift.summary","task_key":"VRN-1270","title":"Готово","summary":"Сводка смены"}}`,
-		`{"jsonrpc":"2.0","id":3,"method":"telegram/poll_once","params":{"timeout_seconds":0}}`,
-		`{"jsonrpc":"2.0","id":4,"method":"telegram/reply","params":{"text":"Все гейты зелёные","reply_to_message_id":43,"task_key":"VRN-1270"}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"chat/poll_once","params":{"timeout_seconds":0}}`,
+		fmt.Sprintf(`{"jsonrpc":"2.0","id":4,"method":"chat/reply","params":{"channel_id":"%s","text":"Все гейты зелёные","reply_to_message_id":"43","correlation_id":"VRN-1270"}}`, testChatID),
 		`{"jsonrpc":"2.0","id":5,"method":"plugin/health"}`,
 		`{"jsonrpc":"2.0","id":6,"method":"plugin/shutdown"}`,
 	}
@@ -416,13 +416,13 @@ func TestServerNDJSONRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(responses["2"].Result, &notifyRes); err != nil || notifyRes.Status != NotifyStatusDelivered || notifyRes.ExternalID != "777" {
 		t.Fatalf("unexpected notify/send result: %s", string(responses["2"].Result))
 	}
-	var pollRes TelegramPollOnceResult
-	if err := json.Unmarshal(responses["3"].Result, &pollRes); err != nil || pollRes.NextOffset != 43 || len(pollRes.Events) != 1 || pollRes.Events[0].Command != "status" {
-		t.Fatalf("unexpected telegram/poll_once result: %s", string(responses["3"].Result))
+	var pollRes pluginapi.ChatPollOnceResult
+	if err := json.Unmarshal(responses["3"].Result, &pollRes); err != nil || pollRes.NextCursor != "43" || len(pollRes.Events) != 1 || pollRes.Events[0].Command != "status" {
+		t.Fatalf("unexpected chat/poll_once result: %s", string(responses["3"].Result))
 	}
-	var replyRes TelegramReplyResult
-	if err := json.Unmarshal(responses["4"].Result, &replyRes); err != nil || replyRes.MessageID != 777 {
-		t.Fatalf("unexpected telegram/reply result: %s", string(responses["4"].Result))
+	var replyRes pluginapi.ChatReplyResult
+	if err := json.Unmarshal(responses["4"].Result, &replyRes); err != nil || !replyRes.Delivered || replyRes.MessageID != "777" {
+		t.Fatalf("unexpected chat/reply result: %s", string(responses["4"].Result))
 	}
 	var healthRes pluginapi.HealthResult
 	if err := json.Unmarshal(responses["5"].Result, &healthRes); err != nil || healthRes.Status != pluginapi.HealthStatusOK {
@@ -527,12 +527,12 @@ func TestDeferredCallbackAckAfterDeskResponse(t *testing.T) {
 		t.Fatal(err)
 	}
 	initPluginForTest(t, p, map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}, "allow_remote_decisions": true})
-	res, err := p.handleTelegramPollOnce(t.Context(), json.RawMessage(`{"timeout_seconds":0}`))
+	res, err := p.handleChatPollOnce(t.Context(), json.RawMessage(`{"timeout_seconds":0}`))
 	if err != nil {
 		t.Fatalf("poll_once: %v", err)
 	}
-	evs := res.(TelegramPollOnceResult).Events
-	if len(evs) != 1 || evs[0].CallbackQueryID != "cb-50" || evs[0].Command != "decide_card" || evs[0].ReviewID != "55" {
+	evs := res.(pluginapi.ChatPollOnceResult).Events
+	if len(evs) != 1 || evs[0].ActionEventID != "cb-50" || evs[0].Command != "decide_card" || evs[0].ReviewID != "55" {
 		t.Fatalf("unexpected deferred callback event: %+v", evs)
 	}
 	mu.Lock()
@@ -540,9 +540,9 @@ func TestDeferredCallbackAckAfterDeskResponse(t *testing.T) {
 		t.Fatalf("must not clear/answer before Desk ack: cleared=%d answered=%v", cleared, answered)
 	}
 	mu.Unlock()
-	rawFail, _ := json.Marshal(TelegramAckCallbackParams{CallbackQueryID: "cb-50", MessageID: 901, DecisionKey: "card:55", Accepted: false, AckText: "⚠️ Ошибка: stale"})
-	if _, err := p.handleTelegramAckCallback(t.Context(), rawFail); err != nil {
-		t.Fatalf("ack_callback(fail): %v", err)
+	rawFail, _ := json.Marshal(pluginapi.ChatAckActionParams{ActionEventID: "cb-50", MessageID: "901", DecisionKey: "card:55", Accepted: false, AckText: "⚠️ Ошибка: stale"})
+	if _, err := p.handleChatAckAction(t.Context(), rawFail); err != nil {
+		t.Fatalf("ack_action(fail): %v", err)
 	}
 	mu.Lock()
 	if cleared != 0 || len(answered) != 1 || !strings.Contains(answered[0], "stale") {
@@ -551,16 +551,16 @@ func TestDeferredCallbackAckAfterDeskResponse(t *testing.T) {
 	mu.Unlock()
 	// Retry after Desk failure is allowed (not in seenDecisions yet).
 	updatesJSON = `[{"update_id":51,"callback_query":{"id":"cb-51","from":{"id":700001},"message":{"message_id":901,"chat":{"id":700001,"type":"private"}},"data":"c:55:approve"}}]`
-	if retryRes, err := p.handleTelegramPollOnce(t.Context(), json.RawMessage(`{"timeout_seconds":0}`)); err != nil || len(retryRes.(TelegramPollOnceResult).Events) != 1 {
+	if retryRes, err := p.handleChatPollOnce(t.Context(), json.RawMessage(`{"timeout_seconds":0}`)); err != nil || len(retryRes.(pluginapi.ChatPollOnceResult).Events) != 1 {
 		t.Fatalf("retry after Desk error must pass through: res=%+v err=%v", retryRes, err)
 	}
-	rawOK, _ := json.Marshal(TelegramAckCallbackParams{CallbackQueryID: "cb-51", MessageID: 901, DecisionKey: "card:55", Accepted: true, AckText: "Принято"})
-	if _, err := p.handleTelegramAckCallback(t.Context(), rawOK); err != nil {
-		t.Fatalf("ack_callback(ok): %v", err)
+	rawOK, _ := json.Marshal(pluginapi.ChatAckActionParams{ActionEventID: "cb-51", MessageID: "901", DecisionKey: "card:55", Accepted: true, AckText: "Принято"})
+	if _, err := p.handleChatAckAction(t.Context(), rawOK); err != nil {
+		t.Fatalf("ack_action(ok): %v", err)
 	}
 	// Duplicate after Accepted=true is now blocked by seenDecisions.
 	updatesJSON = `[{"update_id":52,"callback_query":{"id":"cb-52","from":{"id":700001},"message":{"message_id":901,"chat":{"id":700001,"type":"private"}},"data":"c:55:approve"}}]`
-	if dupRes, err := p.handleTelegramPollOnce(t.Context(), json.RawMessage(`{"timeout_seconds":0}`)); err != nil || len(dupRes.(TelegramPollOnceResult).Events) != 0 {
+	if dupRes, err := p.handleChatPollOnce(t.Context(), json.RawMessage(`{"timeout_seconds":0}`)); err != nil || len(dupRes.(pluginapi.ChatPollOnceResult).Events) != 0 {
 		t.Fatalf("duplicate after accepted ack must be dropped: res=%+v err=%v", dupRes, err)
 	}
 	mu.Lock()

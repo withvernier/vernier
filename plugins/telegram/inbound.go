@@ -1,7 +1,6 @@
 package telegram
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,8 +15,6 @@ import (
 
 const (
 	MethodNotifySend           = "notify/send"
-	MethodTelegramReply        = "telegram/reply"
-	MethodTelegramPollOnce     = "telegram/poll_once"
 	NotifyStatusDelivered      = "delivered"
 	NotifyStatusRetryableError = "retryable_error"
 	NotifyStatusPermanentError = "permanent_error"
@@ -374,30 +371,6 @@ type (
 		ExternalID string `json:"external_id,omitempty"`
 		Error      string `json:"error,omitempty"`
 	}
-	TelegramReplyParams struct {
-		Text                  string                `json:"text"`
-		ParseMode             string                `json:"parse_mode,omitempty"`
-		ReplyToMessageID      int64                 `json:"reply_to_message_id,omitempty"`
-		TaskKey               string                `json:"task_key,omitempty"`
-		QuestionID            string                `json:"question_id,omitempty"`
-		ReviewID              string                `json:"review_id,omitempty"`
-		Rev                   int64                 `json:"rev,omitempty"`
-		AwaitingReturnReason  bool                  `json:"awaiting_return_reason,omitempty"`
-		ReplyMarkup           *InlineKeyboardMarkup `json:"reply_markup,omitempty"`
-		DisableWebPagePreview bool                  `json:"disable_web_page_preview,omitempty"`
-	}
-	TelegramReplyResult struct {
-		MessageID  int64  `json:"message_id"`
-		ExternalID string `json:"external_id"`
-	}
-	TelegramPollOnceParams struct {
-		Offset         int64 `json:"offset,omitempty"`
-		TimeoutSeconds *int  `json:"timeout_seconds,omitempty"`
-	}
-	TelegramPollOnceResult struct {
-		Events     []InboundEvent `json:"events"`
-		NextOffset int64          `json:"next_offset"`
-	}
 )
 
 // Plugin wires BotClient and InboundRouter to a pluginapi.Server.
@@ -432,17 +405,8 @@ func newPluginWithBaseURL(fdSecrets map[string]string, baseURL string) (*Plugin,
 	if err != nil {
 		return nil, err
 	}
-	for method, fn := range map[string]pluginapi.HandlerFunc{
-		MethodNotifySend:          p.handleNotifySend,
-		MethodTelegramReply:       p.handleTelegramReply,
-		MethodTelegramPollOnce:    p.handleTelegramPollOnce,
-		MethodTelegramChatAction:  p.handleTelegramChatAction,
-		MethodTelegramAckCallback: p.handleTelegramAckCallback,
-		MethodTelegramEditMessage: p.handleTelegramEditMessage,
-	} {
-		if err := srv.Handle(method, fn); err != nil {
-			return nil, err
-		}
+	if err := srv.Handle(MethodNotifySend, p.handleNotifySend); err != nil {
+		return nil, err
 	}
 	if err := p.registerChatInteractiveHandlers(srv); err != nil {
 		return nil, err
@@ -526,69 +490,4 @@ func (p *Plugin) handleNotifySend(ctx context.Context, raw json.RawMessage) (any
 	}
 	router.TrackMessage(CorrelationEntry{MessageID: msgID, TaskKey: sanitizeSingleLine(ev.TaskKey), QuestionID: sanitizeSingleLine(ev.QuestionID), ReviewID: sanitizeSingleLine(ev.ReviewID), Rev: ev.Rev})
 	return NotifySendResult{Status: NotifyStatusDelivered, ExternalID: strconv.FormatInt(msgID, 10)}, nil
-}
-
-func (p *Plugin) handleTelegramReply(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params TelegramReplyParams
-	if err := decodeStrictRPC(raw, &params); err != nil {
-		return nil, pluginapi.NewRPCError(pluginapi.ErrCodeInvalidParams, "invalid telegram/reply params")
-	}
-	parseMode, ok := normalizeParseMode(params.ParseMode)
-	if !ok {
-		return nil, pluginapi.NewRPCError(pluginapi.ErrCodeInvalidParams, "unsupported parse_mode")
-	}
-	text := sanitizeOutboundText(params.Text, parseMode, maxReplyTotalRunes)
-	if text == "" {
-		return nil, pluginapi.NewRPCError(pluginapi.ErrCodeInvalidParams, "text is required")
-	}
-	cfg, bot, router, err := p.requireState()
-	if err != nil {
-		return nil, err
-	}
-	msgID, err := bot.SendMessage(ctx, SendMessageParams{ChatID: cfg.ChatID, Text: text, ParseMode: parseMode, ReplyToMessageID: params.ReplyToMessageID, ReplyMarkup: params.ReplyMarkup, DisableWebPagePreview: params.DisableWebPagePreview})
-	if err != nil {
-		return nil, pluginapi.NewRPCError(pluginapi.ErrCodeUnavailable, err.Error())
-	}
-	if params.TaskKey != "" || params.QuestionID != "" || params.ReviewID != "" || params.AwaitingReturnReason {
-		router.TrackMessage(CorrelationEntry{MessageID: msgID, TaskKey: sanitizeSingleLine(params.TaskKey), QuestionID: sanitizeSingleLine(params.QuestionID), ReviewID: sanitizeSingleLine(params.ReviewID), Rev: params.Rev, AwaitingReturnReason: params.AwaitingReturnReason})
-	}
-	return TelegramReplyResult{MessageID: msgID, ExternalID: strconv.FormatInt(msgID, 10)}, nil
-}
-
-func (p *Plugin) handleTelegramPollOnce(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params TelegramPollOnceParams
-	if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && string(trimmed) != "null" {
-		if err := decodeStrictRPC(raw, &params); err != nil {
-			return nil, pluginapi.NewRPCError(pluginapi.ErrCodeInvalidParams, "invalid telegram/poll_once params")
-		}
-	}
-	cfg, bot, router, err := p.requireState()
-	if err != nil {
-		return nil, err
-	}
-	offset, timeoutSec := params.Offset, cfg.PollTimeoutSeconds
-	if offset <= 0 {
-		offset = router.NextOffset()
-	}
-	if params.TimeoutSeconds != nil {
-		if *params.TimeoutSeconds < 0 || *params.TimeoutSeconds > 50 {
-			return nil, pluginapi.NewRPCError(pluginapi.ErrCodeInvalidParams, "timeout_seconds must be in [0..50]")
-		}
-		timeoutSec = *params.TimeoutSeconds
-	}
-	updates, err := bot.GetUpdates(ctx, offset, timeoutSec)
-	if err != nil {
-		return nil, pluginapi.NewRPCError(pluginapi.ErrCodeUnavailable, err.Error())
-	}
-	events := make([]InboundEvent, 0, len(updates))
-	for _, upd := range updates {
-		ev, err := router.RouteUpdate(ctx, upd)
-		if err != nil {
-			return nil, pluginapi.NewRPCError(pluginapi.ErrCodeInternal, err.Error())
-		}
-		if ev != nil {
-			events = append(events, *ev)
-		}
-	}
-	return TelegramPollOnceResult{Events: events, NextOffset: router.NextOffset()}, nil
 }

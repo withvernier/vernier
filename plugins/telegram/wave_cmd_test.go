@@ -265,62 +265,65 @@ func TestTelegramEditMessageRPCAndReplyMarkup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. telegram/reply forwards optional ReplyMarkup (used for /wave panel).
-	kb := BuildWaveControlKeyboard(WaveControlState{Mode: "armed", MaxParallel: 3, WaveBudget: 5})
-	rawReply, _ := json.Marshal(TelegramReplyParams{
-		Text:        FormatWaveControlHTML(WaveControlState{Mode: "armed", MaxParallel: 3, WaveBudget: 5}),
-		ParseMode:   ParseModeHTML,
-		ReplyMarkup: kb,
+	// 1. chat/reply forwards optional Buttons as ReplyMarkup (used for /wave panel).
+	buttons := [][]pluginapi.ChatButton{
+		{{Label: "🟢 Armed", ActionData: "w:mode:armed"}, {Label: "⏸ Paused", ActionData: "w:mode:paused"}},
+	}
+	rawReply, _ := json.Marshal(pluginapi.ChatReplyParams{
+		ChannelID: "86481605",
+		Text:      "**Управление волной**",
+		Format:    pluginapi.ChatFormatMarkdown,
+		Buttons:   buttons,
 	})
-	if _, err := p.handleTelegramReply(context.Background(), rawReply); err != nil {
-		t.Fatalf("handleTelegramReply with ReplyMarkup: %v", err)
+	if _, err := p.handleChatReply(context.Background(), rawReply); err != nil {
+		t.Fatalf("handleChatReply with Buttons: %v", err)
 	}
 
-	// 2. telegram/edit_message happy path.
-	rawEdit, _ := json.Marshal(TelegramEditMessageParams{
-		MessageID:             77,
-		Text:                  "<b>Стрим ответа Шефа</b>…",
-		ParseMode:             ParseModeHTML,
-		ReplyMarkup:           kb,
-		DisableWebPagePreview: true,
+	// 2. chat/edit_message happy path.
+	rawEdit, _ := json.Marshal(pluginapi.ChatEditMessageParams{
+		ChannelID: "86481605",
+		MessageID: "77",
+		Text:      "**Стрим ответа Шефа**…",
+		Format:    pluginapi.ChatFormatMarkdown,
+		Buttons:   buttons,
 	})
-	res, err := p.handleTelegramEditMessage(context.Background(), rawEdit)
+	res, err := p.handleChatEditMessage(context.Background(), rawEdit)
 	if err != nil {
-		t.Fatalf("handleTelegramEditMessage: %v", err)
+		t.Fatalf("handleChatEditMessage: %v", err)
 	}
-	editRes := res.(TelegramEditMessageResult)
-	if editRes.MessageID != 77 || editRes.NotModified {
+	editRes := res.(pluginapi.ChatEditMessageResult)
+	if editRes.MessageID != "77" || !editRes.Edited {
 		t.Fatalf("unexpected editRes: %+v", editRes)
 	}
 
-	// 3. telegram/edit_message treats "message is not modified" as idempotent no-op.
+	// 3. chat/edit_message treats "message is not modified" as idempotent no-op.
 	mu.Lock()
 	mode = "not_modified"
 	mu.Unlock()
-	resNotMod, err := p.handleTelegramEditMessage(context.Background(), rawEdit)
+	resNotMod, err := p.handleChatEditMessage(context.Background(), rawEdit)
 	if err != nil {
-		t.Fatalf("handleTelegramEditMessage not_modified: %v", err)
+		t.Fatalf("handleChatEditMessage not_modified: %v", err)
 	}
-	if !resNotMod.(TelegramEditMessageResult).NotModified {
-		t.Fatalf("expected NotModified=true, got %+v", resNotMod)
+	if resNotMod.(pluginapi.ChatEditMessageResult).Edited {
+		t.Fatalf("expected Edited=false, got %+v", resNotMod)
 	}
 
-	// 4. telegram/edit_message falls back to plain text on HTML parse error.
+	// 4. chat/edit_message falls back to plain text on HTML parse error.
 	mu.Lock()
 	mode = "html_fallback"
 	mu.Unlock()
-	if _, err := p.handleTelegramEditMessage(context.Background(), rawEdit); err != nil {
-		t.Fatalf("handleTelegramEditMessage html_fallback: %v", err)
+	if _, err := p.handleChatEditMessage(context.Background(), rawEdit); err != nil {
+		t.Fatalf("handleChatEditMessage html_fallback: %v", err)
 	}
 
 	// 5. Validation errors.
 	for _, badJSON := range []string{
-		`{"message_id":0,"text":"hi"}`,
-		`{"message_id":77,"text":"  "}`,
-		`{"message_id":77,"text":"hi","parse_mode":"MarkdownV2"}`,
-		`{"message_id":77,"text":"hi","unknown":1}`,
+		`{"channel_id":"86481605","message_id":"0","text":"hi"}`,
+		`{"channel_id":"86481605","message_id":"77","text":"  "}`,
+		`{"channel_id":"86481605","message_id":"77","text":"hi","format":"html"}`,
+		`{"channel_id":"86481605","message_id":"77","text":"hi","unknown":1}`,
 	} {
-		if _, err := p.handleTelegramEditMessage(context.Background(), json.RawMessage(badJSON)); err == nil {
+		if _, err := p.handleChatEditMessage(context.Background(), json.RawMessage(badJSON)); err == nil {
 			t.Fatalf("expected invalid params error for %s", badJSON)
 		}
 	}

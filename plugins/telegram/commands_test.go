@@ -175,21 +175,21 @@ func TestTelegramChatActionRPCAndTokenScrubbing(t *testing.T) {
 	if r := call(initReq); r.Error != nil {
 		t.Fatalf("initialize failed: %+v", r.Error)
 	}
-	if r := call(`{"jsonrpc":"2.0","id":2,"method":"telegram/chat_action","params":{"action":"typing"}}`); r.Error != nil {
-		t.Fatalf("chat_action typing failed: %+v", r.Error)
+	if r := call(fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"chat/typing","params":{"channel_id":"%s","action":"typing"}}`, testChatID)); r.Error != nil {
+		t.Fatalf("chat/typing failed: %+v", r.Error)
 	}
-	if r := call(`{"jsonrpc":"2.0","id":3,"method":"telegram/chat_action"}`); r.Error != nil {
-		t.Fatalf("chat_action default failed: %+v", r.Error)
+	if r := call(fmt.Sprintf(`{"jsonrpc":"2.0","id":3,"method":"chat/typing","params":{"channel_id":"%s"}}`, testChatID)); r.Error != nil {
+		t.Fatalf("chat/typing default failed: %+v", r.Error)
 	}
-	if r := call(`{"jsonrpc":"2.0","id":4,"method":"telegram/chat_action","params":{"action":"dance"}}`); r.Error == nil {
+	if r := call(fmt.Sprintf(`{"jsonrpc":"2.0","id":4,"method":"chat/typing","params":{"channel_id":"%s","action":"dance"}}`, testChatID)); r.Error == nil {
 		t.Fatal("expected invalid params error for unsupported action")
 	}
 	withMu(&mu, func() { failNext = true })
-	if rErr := call(`{"jsonrpc":"2.0","id":5,"method":"telegram/chat_action","params":{"action":"typing"}}`); rErr.Error == nil || strings.Contains(rErr.Error.Message, testBotToken) {
+	if rErr := call(fmt.Sprintf(`{"jsonrpc":"2.0","id":5,"method":"chat/typing","params":{"channel_id":"%s","action":"typing"}}`, testChatID)); rErr.Error == nil || strings.Contains(rErr.Error.Message, testBotToken) {
 		t.Fatalf("expected scrubbed error on 500, got %+v", rErr.Error)
 	}
 	srv.Close()
-	if rNet := call(`{"jsonrpc":"2.0","id":6,"method":"telegram/chat_action","params":{"action":"typing"}}`); rNet.Error == nil || strings.Contains(rNet.Error.Message, testBotToken) {
+	if rNet := call(fmt.Sprintf(`{"jsonrpc":"2.0","id":6,"method":"chat/typing","params":{"channel_id":"%s","action":"typing"}}`, testChatID)); rNet.Error == nil || strings.Contains(rNet.Error.Message, testBotToken) {
 		t.Fatalf("expected scrubbed error on network failure, got %+v", rNet.Error)
 	}
 	_ = call(`{"jsonrpc":"2.0","id":7,"method":"plugin/shutdown"}`)
@@ -304,22 +304,22 @@ func TestHTMLParseModeEscapingAndFallback(t *testing.T) {
 	rejectHTML := false
 	srv, getReqs := newNotifyCaptureServer(t, func() bool { mu.Lock(); defer mu.Unlock(); return rejectHTML }, 801)
 	p := mustTestPlugin(t, srv.URL, map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}, "allow_remote_decisions": true})
-	rawOK, _ := json.Marshal(TelegramReplyParams{Text: "<b>Готово</b>", ParseMode: "HTML"})
-	if _, err := p.handleTelegramReply(t.Context(), rawOK); err != nil {
-		t.Fatalf("handleTelegramReply(HTML): %v", err)
+	rawOK, _ := json.Marshal(pluginapi.ChatReplyParams{ChannelID: testChatID, Text: "**Готово**", Format: pluginapi.ChatFormatMarkdown})
+	if _, err := p.handleChatReply(t.Context(), rawOK); err != nil {
+		t.Fatalf("handleChatReply(markdown): %v", err)
 	}
 	withMu(&mu, func() { rejectHTML = true })
-	rawBad, _ := json.Marshal(TelegramReplyParams{Text: "<b>Status</b>: 1 < 2 &amp; ok", ParseMode: "HTML"})
-	if res, err := p.handleTelegramReply(t.Context(), rawBad); err != nil || res.(TelegramReplyResult).MessageID != 801 {
-		t.Fatalf("handleTelegramReply(HTML fallback): res=%+v err=%v", res, err)
+	rawBad, _ := json.Marshal(pluginapi.ChatReplyParams{ChannelID: testChatID, Text: "**Status**: 1 < 2 & ok", Format: pluginapi.ChatFormatMarkdown})
+	if res, err := p.handleChatReply(t.Context(), rawBad); err != nil || res.(pluginapi.ChatReplyResult).MessageID != "801" {
+		t.Fatalf("handleChatReply(HTML fallback): res=%+v err=%v", res, err)
 	}
 	ev.ReviewID, ev.Rev = "rev-42", 3
 	if nRes := mustSendNotifyEvent(t, p, ev); nRes.Status != NotifyStatusDelivered {
 		t.Fatalf("handleNotifySend(HTML fallback): res=%+v", nRes)
 	}
-	rawInvalid, _ := json.Marshal(TelegramReplyParams{Text: "hi", ParseMode: "MarkdownV2"})
-	if _, err := p.handleTelegramReply(t.Context(), rawInvalid); err == nil {
-		t.Fatal("expected error for unsupported parse_mode")
+	rawInvalid, _ := json.Marshal(pluginapi.ChatReplyParams{ChannelID: testChatID, Text: "hi", Format: "html"})
+	if _, err := p.handleChatReply(t.Context(), rawInvalid); err == nil {
+		t.Fatal("expected error for unsupported format")
 	}
 	reqs := getReqs()
 	if len(reqs) != 5 {

@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"vernier/pkg/pluginapi"
 )
 
 func TestReturnReasonAwaitingFlagAndChatTypeTaskCommand(t *testing.T) {
@@ -28,22 +30,23 @@ func TestReturnReasonAwaitingFlagAndChatTypeTaskCommand(t *testing.T) {
 		"allow_remote_decisions": true,
 	})
 
-	// 1. telegram/reply with AwaitingReturnReason=true stores the flag in corrMap.
-	rawReply, _ := json.Marshal(TelegramReplyParams{
-		Text:                 "Ответьте на это сообщение с причиной возврата для review #42 (rev 7).",
-		TaskKey:              "VRN-1317",
-		ReviewID:             "42",
-		Rev:                  7,
-		AwaitingReturnReason: true,
+	// 1. chat/reply with AwaitingInputKind stores the awaiting_return_reason flag in corrMap.
+	rawReply, _ := json.Marshal(pluginapi.ChatReplyParams{
+		ChannelID:         testChatID,
+		Text:              "Ответьте на это сообщение с причиной возврата для review #42 (rev 7).",
+		CorrelationID:     "VRN-1317",
+		ReviewID:          "42",
+		Rev:               7,
+		AwaitingInputKind: "return_reason",
 	})
-	res, err := p.handleTelegramReply(t.Context(), rawReply)
+	res, err := p.handleChatReply(t.Context(), rawReply)
 	if err != nil {
-		t.Fatalf("handleTelegramReply: %v", err)
+		t.Fatalf("handleChatReply: %v", err)
 	}
-	promptMsgID := res.(TelegramReplyResult).MessageID
-	if promptMsgID != 901 {
-		t.Fatalf("promptMsgID = %d, want 901", promptMsgID)
+	if res.(pluginapi.ChatReplyResult).MessageID != "901" {
+		t.Fatalf("promptMsgID = %q, want 901", res.(pluginapi.ChatReplyResult).MessageID)
 	}
+	promptMsgID := int64(901)
 
 	_, _, router, err := p.requireState()
 	if err != nil {
@@ -464,14 +467,14 @@ func TestInboundReplyToMessageIDAndWaveAckPreservesMarkup(t *testing.T) {
 		t.Fatal(err)
 	}
 	initPluginForTest(t, p, map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}, "allow_remote_decisions": true})
-	for _, ack := range []TelegramAckCallbackParams{
-		{CallbackQueryID: "cb-wave-1", MessageID: 77, Accepted: true, AckText: "Принято"},
-		{CallbackQueryID: "cb-card-1", MessageID: 88, DecisionKey: "card:12", Accepted: true, AckText: "Принято"},
-		{CallbackQueryID: "cb-ret-1", MessageID: 99, Accepted: true, AwaitingReason: true, ReviewID: "42", Rev: 3, AckText: "Причина"},
+	for _, ack := range []pluginapi.ChatAckActionParams{
+		{ActionEventID: "cb-wave-1", MessageID: "77", Accepted: true, AckText: "Принято"},
+		{ActionEventID: "cb-card-1", MessageID: "88", DecisionKey: "card:12", Accepted: true, AckText: "Принято"},
+		{ActionEventID: "cb-ret-1", MessageID: "99", Accepted: true, AwaitingInputKind: "return_reason", ReviewID: "42", Rev: 3, AckText: "Причина"},
 	} {
 		raw, _ := json.Marshal(ack)
-		if _, err := p.handleTelegramAckCallback(t.Context(), raw); err != nil {
-			t.Fatalf("handleTelegramAckCallback(%s): %v", ack.CallbackQueryID, err)
+		if _, err := p.handleChatAckAction(t.Context(), raw); err != nil {
+			t.Fatalf("handleChatAckAction(%s): %v", ack.ActionEventID, err)
 		}
 	}
 	mu.Lock()
@@ -550,13 +553,16 @@ func TestHTMLChunkPreCutStackNoEmptyTagChunksAndSafeHTMLTruncation(t *testing.T)
 		t.Fatal(err)
 	}
 	initPluginForTest(t, p, map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}, "allow_remote_decisions": true})
-	rawEdit, _ := json.Marshal(TelegramEditMessageParams{MessageID: 77, ParseMode: ParseModeHTML, Text: "<b>Стрим</b>\n<pre><code>" + strings.Repeat("if a &lt; b &amp;&amp; b &gt; 0 { ok() }\n", 120) + "</code></pre>"})
-	if _, err := p.handleTelegramEditMessage(t.Context(), rawEdit); err != nil {
-		t.Fatalf("handleTelegramEditMessage(longHTML): %v", err)
+	_, bot, _, err := p.requireState()
+	if err != nil {
+		t.Fatal(err)
 	}
-	rawReply, _ := json.Marshal(TelegramReplyParams{ParseMode: ParseModeHTML, Text: "<b>Отчёт</b>\n<pre><code>" + strings.Repeat("x := a &lt; b &amp;&amp; c &gt; d\n", 1400) + "</code></pre>"})
-	if _, err := p.handleTelegramReply(t.Context(), rawReply); err != nil {
-		t.Fatalf("handleTelegramReply(veryLongHTML): %v", err)
+	if _, err := bot.EditMessageText(t.Context(), testChatID, 77, "<b>Стрим</b>\n<pre><code>"+strings.Repeat("if a &lt; b &amp;&amp; b &gt; 0 { ok() }\n", 120)+"</code></pre>", ParseModeHTML, nil, true); err != nil {
+		t.Fatalf("EditMessageText(longHTML): %v", err)
+	}
+	rawReply, _ := json.Marshal(pluginapi.ChatReplyParams{ChannelID: testChatID, Format: pluginapi.ChatFormatMarkdown, Text: "**Отчёт**\n```\n" + strings.Repeat("x := a < b && c > d\n", 400) + "```"})
+	if _, err := p.handleChatReply(t.Context(), rawReply); err != nil {
+		t.Fatalf("handleChatReply(veryLongHTML): %v", err)
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -565,7 +571,7 @@ func TestHTMLChunkPreCutStackNoEmptyTagChunksAndSafeHTMLTruncation(t *testing.T)
 		t.Fatalf("editMessageText invalid HTML/size: calls=%d runes=%d", len(edited), utf8.RuneCountInString(editText))
 	}
 	if len(sent) < 2 {
-		t.Fatalf("expected >=2 HTML chunks from handleTelegramReply, got %d", len(sent))
+		t.Fatalf("expected >=2 HTML chunks from handleChatReply, got %d", len(sent))
 	}
 	for i, req := range sent {
 		if req.ParseMode != ParseModeHTML || assertBalancedTelegramHTML(req.Text) != nil || !hasVisibleHTMLContent(req.Text) {
