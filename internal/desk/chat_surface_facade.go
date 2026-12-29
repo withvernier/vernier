@@ -140,6 +140,9 @@ func (f appChatSurfaceFacade) ChatStateStore(projectID, pluginID string) (plugin
 	}
 	return plugindesk.NewPGChatBridgeStateStoreFromQueries(q, projectID, pluginID)
 }
+func (f appChatSurfaceFacade) GetTaskDetails(ctx context.Context, taskKey string, redaction pluginapi.NotifyRedactionMode) (plugindesk.ChatSemanticMessage, error) {
+	return buildChatTaskDetailsMessage(ctx, f, taskKey, redaction)
+}
 func (f appChatSurfaceFacade) ListPending(ctx context.Context) ([]plugindesk.ChatPendingItem, error) {
 	items, err := f.ChatDeskBridge.ListPending(ctx)
 	out := make([]plugindesk.ChatPendingItem, len(items))
