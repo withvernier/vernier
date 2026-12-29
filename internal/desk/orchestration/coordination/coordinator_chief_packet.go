@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
@@ -171,6 +173,15 @@ func (e *ChiefEngine) loadPublicTaskAttentionForPacket(ctx context.Context, q *d
 	if json.Unmarshal(rawState, &snap) != nil {
 		return nil
 	}
+	project, pErr := q.GetProjectIdentity(ctx, e.ProjectKey())
+	if pErr != nil {
+		pgops.LogNonFatalErr("chief_packet.get_project_identity", pErr, pgx.ErrNoRows, context.Canceled)
+		return nil
+	}
+	projectID := strings.TrimSpace(project.ProjectID)
+	if projectID == "" {
+		return nil
+	}
 	prefix := effectiveTaskPrefix(e.app)
 	out := make([]coordinator.ChiefTaskAttention, 0, chiefMaxTaskAttention)
 	scanned := 0
@@ -183,10 +194,11 @@ func (e *ChiefEngine) loadPublicTaskAttentionForPacket(ctx context.Context, q *d
 			break
 		}
 		rows, lErr := q.ListPublicTaskAttention(ctx, dbgen.ListPublicTaskAttentionParams{
-			ProjectID: e.ProjectKey(),
+			ProjectID: projectID,
 			TaskID:    t.ID,
 		})
 		if lErr != nil {
+			pgops.LogNonFatalErrf(lErr, "chief_packet.list_public_task_attention(task=%s)", t.ID)
 			continue
 		}
 		taskKey := ""
