@@ -349,15 +349,15 @@ func TestPluginAdaptersFallbackWhenDisabled(t *testing.T) {
 		t.Fatalf("research Fetch fallback = (%+v, %v, calls=%d)", fr, err, resFB.fetchCalls)
 	}
 
-	// 3. Jira publisher: unconfigured fallback + disabled plugin MUST stay nil!
-	if pub := NewJiraPluginPublisher(rtFn, nil); deskkit.HasCommentPublisher(pub) {
-		t.Fatalf("expected nil publisher when Jira env unset and plugin disabled, got %#v", pub)
+	// 3. Comment publisher: unconfigured fallback + disabled plugin MUST stay nil!
+	if pub := NewCommentPluginPublisher(rtFn, nil); deskkit.HasCommentPublisher(pub) {
+		t.Fatalf("expected nil publisher when fallback nil and plugin disabled, got %#v", pub)
 	}
-	if pub := NewJiraPluginPublisherFromRegistry(reg, nil); deskkit.HasCommentPublisher(pub) {
+	if pub := NewCommentPluginPublisherFromRegistry(reg, nil); deskkit.HasCommentPublisher(pub) {
 		t.Fatalf("expected nil registry publisher when fallback nil and plugin disabled, got %#v", pub)
 	}
 	jiraFB := &stubJiraPublisher{baseURL: "https://jira.fallback.example"}
-	pub := NewJiraPluginPublisher(rtFn, jiraFB)
+	pub := NewCommentPluginPublisher(rtFn, jiraFB)
 	if !deskkit.HasCommentPublisher(pub) || pub.BaseURL() != "https://jira.fallback.example" {
 		t.Fatalf("fallback Jira publisher = (%v, %q)", deskkit.HasCommentPublisher(pub), pub.BaseURL())
 	}
@@ -414,10 +414,10 @@ func TestPluginAdaptersEndToEndRoutingAndIFC(t *testing.T) {
 		t.Fatalf("unexpected fetch result: %+v", fr)
 	}
 
-	// 3. Jira dual-adapter routes through Registry.PublishComment, reads base_url, and blocks secrets.
-	pub := NewJiraPluginPublisher(rtFn, nil)
+	// 3. Comment dual-adapter routes through Registry.PublishComment, reads base_url, and blocks secrets.
+	pub := NewCommentPluginPublisher(rtFn, nil)
 	if !deskkit.HasCommentPublisher(pub) {
-		t.Fatal("NewJiraPluginPublisher returned nil despite enabled comment.publish plugin")
+		t.Fatal("NewCommentPluginPublisher returned nil despite enabled comment.publish plugin")
 	}
 	if got := pub.BaseURL(); got != "https://jira.plugin.example" {
 		t.Fatalf("BaseURL() = %q, want https://jira.plugin.example", got)
@@ -443,30 +443,30 @@ func TestPluginAdaptersEndToEndRoutingAndIFC(t *testing.T) {
 	if err != nil || !officeFB.called || fbDoc.Title != "Should Not Run" {
 		t.Fatalf("post-disable office fallback = (%+v, %v, called=%v)", fbDoc, err, officeFB.called)
 	}
-	if NewJiraPluginPublisher(rtFn, nil) != nil {
-		t.Fatal("expected NewJiraPluginPublisher(rtFn, nil) == nil after disabling plugin")
+	if NewCommentPluginPublisher(rtFn, nil) != nil {
+		t.Fatal("expected NewCommentPluginPublisher(rtFn, nil) == nil after disabling plugin")
 	}
 }
 
 func TestOpenRuntimeWithConfigPreservesGitHubSink(t *testing.T) {
-	sink := GitHubSignalSinkFunc(func(context.Context, string, GitHubSignalV1) error { return nil })
+	sink := SourceSignalSinkFunc(func(context.Context, SourceSignalDelivery) error { return nil })
 	disc := plugins.DiscoverOptions{
 		PluginsDir:       t.TempDir(),
 		DisableSystemDir: true,
 		DisableUserDir:   true,
 	}
 	rt, err := OpenRuntimeWithConfig(RuntimeOptions{
-		AuthRoot:   t.TempDir(),
-		ProjectID:  "proj-gh-sink",
-		Discover:   &disc,
-		GitHubSink: sink,
+		AuthRoot:         t.TempDir(),
+		ProjectID:        "proj-gh-sink",
+		Discover:         &disc,
+		SourceSignalSink: sink,
 	}, &PluginConfig{PluginsDir: disc.PluginsDir})
 	if err != nil {
 		t.Fatalf("OpenRuntimeWithConfig: %v", err)
 	}
 	defer func() { _ = rt.Close(context.Background()) }()
-	if rt.gh.sink == nil {
-		t.Fatal("OpenRuntimeWithConfig dropped opts.GitHubSink")
+	if rt.sourceOpts.Sink == nil {
+		t.Fatal("OpenRuntimeWithConfig dropped opts.SourceSignalSink")
 	}
 }
 

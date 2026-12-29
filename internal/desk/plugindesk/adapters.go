@@ -88,7 +88,7 @@ func PluginConfigFromEnv() PluginConfig {
 
 // OpenRuntimeWithConfig initializes a per-project Runtime applying optional CLI/env PluginConfig
 // overrides (PluginsDir, CustomDir gated by AllowCustom, PinsFile) while preserving persisted
-// ciphertext-only state and TelegramBridge auto-start.
+// ciphertext-only state and capability-driven plugin bridge reconciliation.
 func OpenRuntimeWithConfig(opts RuntimeOptions, cfg *PluginConfig) (*Runtime, error) {
 	if cfg == nil {
 		return OpenRuntime(opts)
@@ -140,14 +140,14 @@ func OpenRuntimeWithConfig(opts RuntimeOptions, cfg *PluginConfig) (*Runtime, er
 	rt := &Runtime{
 		reg: reg, discovered: discoverPluginMap(disc), state: map[string]*persistedPluginState{},
 		secretBox: secretBox, statePath: statePath, scratchRoot: scratchRoot,
-		projectID: projID, hasCustomReg: hasCustom, tgActions: opts.TelegramActions,
-		gh: githubRuntimeState{sink: opts.GitHubSink},
+		projectID: projID, hasCustomReg: hasCustom, chatFacade: opts.ChatFacade,
+		sourceOpts: SourceSignalBridgeManagerOptions{Sink: opts.SourceSignalSink},
 	}
 	if !hasCustom {
 		loadPersistedState(rt)
 	}
-	rt.reconcileTelegramBridge()
-	rt.reconcileGitHubBridge()
+	rt.reconcileChatBridges()
+	rt.reconcileSourceBridges()
 	return rt, nil
 }
 
@@ -430,41 +430,41 @@ func convertPluginResearchPaper(p pluginapi.ResearchPaper) research.Paper {
 	}
 }
 
-// jiraPluginPublisher is a zero-downtime dual-adapter implementing deskkit.CommentPublisher.
-type jiraPluginPublisher struct {
+// commentPluginPublisher is a zero-downtime dual-adapter implementing deskkit.CommentPublisher.
+type commentPluginPublisher struct {
 	rtFn     func() *Runtime
 	regFn    func() *plugins.Registry
 	fallback deskkit.CommentPublisher
 }
 
-var _ deskkit.CommentPublisher = (*jiraPluginPublisher)(nil)
+var _ deskkit.CommentPublisher = (*commentPluginPublisher)(nil)
 
-// NewJiraPluginPublisher constructs a dual-adapter for comment publication.
+// NewCommentPluginPublisher constructs a dual-adapter for comment publication.
 // Returns nil when fallback is nil and no enabled comment.publish plugin is active,
-// preserving deskkit.HasCommentPublisher(pub) == false when Jira is unconfigured.
-func NewJiraPluginPublisher(rtFn func() *Runtime, fallback deskkit.CommentPublisher) deskkit.CommentPublisher {
+// preserving deskkit.HasCommentPublisher(pub) == false when comment publishing is unconfigured.
+func NewCommentPluginPublisher(rtFn func() *Runtime, fallback deskkit.CommentPublisher) deskkit.CommentPublisher {
 	fb := deskkit.NormalizeCommentPublisher(fallback)
 	_, reg := resolveRuntimeRegistry(rtFn)
 	if fb == nil && !hasEnabledPluginCapability(reg, pluginapi.CapabilityCommentPublish) {
 		return nil
 	}
-	return &jiraPluginPublisher{rtFn: rtFn, fallback: fb}
+	return &commentPluginPublisher{rtFn: rtFn, fallback: fb}
 }
 
-// NewJiraPluginPublisherFromRegistry constructs a dual-adapter bound directly to reg.
+// NewCommentPluginPublisherFromRegistry constructs a dual-adapter bound directly to reg.
 // Returns nil when fallback is nil and no enabled comment.publish plugin is active.
-func NewJiraPluginPublisherFromRegistry(reg *plugins.Registry, fallback deskkit.CommentPublisher) deskkit.CommentPublisher {
+func NewCommentPluginPublisherFromRegistry(reg *plugins.Registry, fallback deskkit.CommentPublisher) deskkit.CommentPublisher {
 	fb := deskkit.NormalizeCommentPublisher(fallback)
 	if fb == nil && !hasEnabledPluginCapability(reg, pluginapi.CapabilityCommentPublish) {
 		return nil
 	}
-	return &jiraPluginPublisher{
+	return &commentPluginPublisher{
 		regFn:    func() *plugins.Registry { return reg },
 		fallback: fb,
 	}
 }
 
-func (p *jiraPluginPublisher) runtimeAndRegistry() (*Runtime, *plugins.Registry) {
+func (p *commentPluginPublisher) runtimeAndRegistry() (*Runtime, *plugins.Registry) {
 	if p == nil {
 		return nil, nil
 	}
@@ -477,7 +477,7 @@ func (p *jiraPluginPublisher) runtimeAndRegistry() (*Runtime, *plugins.Registry)
 	return nil, nil
 }
 
-func (p *jiraPluginPublisher) BaseURL() string {
+func (p *commentPluginPublisher) BaseURL() string {
 	rt, reg := p.runtimeAndRegistry()
 	if st, ok := findEnabledCapabilityPlugin(reg, pluginapi.CapabilityCommentPublish); ok && rt != nil {
 		if base := rt.ConfigString(st.ID, "base_url"); base != "" {
@@ -490,7 +490,7 @@ func (p *jiraPluginPublisher) BaseURL() string {
 	return ""
 }
 
-func (p *jiraPluginPublisher) PostComment(ctx context.Context, issue, body string) (string, error) {
+func (p *commentPluginPublisher) PostComment(ctx context.Context, issue, body string) (string, error) {
 	_, reg := p.runtimeAndRegistry()
 	if hasEnabledPluginCapability(reg, pluginapi.CapabilityCommentPublish) {
 		res, err := reg.PublishComment(ctx, issue, body, "")
