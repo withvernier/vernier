@@ -501,12 +501,13 @@ func formatEvaluateScenarioCmd(taskKey, partKey string, requiredChecks []string,
 	if len(checks) == 0 {
 		checks = []string{fmt.Sprintf("%s %s verification", taskKey, partKey)}
 	}
+	timeout := resolvePromptEvaluateTimeout(testCmd)
 	if len(checks) == 1 {
-		return fmt.Sprintf("EV=$(vrn agent evaluate -ref HEAD -scenario %s -cmd %s | jq -c '[.scenario_evidence]')",
-			shellSingleQuote(checks[0]), shellSingleQuote(testCmd))
+		return fmt.Sprintf("EV=$(vrn agent evaluate -ref HEAD -timeout %s -scenario %s -cmd %s | jq -c '[.scenario_evidence]')",
+			timeout, shellSingleQuote(checks[0]), shellSingleQuote(testCmd))
 	}
 	var b strings.Builder
-	b.WriteString("EV=$(vrn agent evaluate -ref HEAD")
+	fmt.Fprintf(&b, "EV=$(vrn agent evaluate -ref HEAD -timeout %s", timeout)
 	for _, chk := range checks {
 		fmt.Fprintf(&b, " -scenario %s", shellSingleQuote(chk))
 	}

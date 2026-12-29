@@ -422,7 +422,7 @@ relations:
 		"desk (server) — HTTP и обработка команд",
 		"Allowed outgoing: desk -> model",
 		"go test -race ./pkg && vrn agent arch check -reflexion -strict && vrn agent arch check -erosion -base main && vrn agent test-guard -worktree",
-		`EV=$(vrn agent evaluate -ref HEAD -scenario 'Реальная проверка R1 проходит без плейсхолдеров' -cmd 'go test -race ./pkg' | jq -c '[.scenario_evidence]')`,
+		`EV=$(vrn agent evaluate -ref HEAD -timeout 5m -scenario 'Реальная проверка R1 проходит без плейсхолдеров' -cmd 'go test -race ./pkg' | jq -c '[.scenario_evidence]')`,
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("buildPrompt missing %q:\n%s", want, prompt)
@@ -442,7 +442,7 @@ relations:
 		"Resume Task:",
 		"| pkg/a.go | 1 | 599 remaining (of 600) |",
 		"go test -race ./pkg && vrn agent arch check -reflexion -strict && vrn agent arch check -erosion -base main && vrn agent test-guard -worktree",
-		`EV=$(vrn agent evaluate -ref HEAD -scenario 'Реальная проверка R1 проходит без плейсхолдеров' -cmd 'go test -race ./pkg' | jq -c '[.scenario_evidence]')`,
+		`EV=$(vrn agent evaluate -ref HEAD -timeout 5m -scenario 'Реальная проверка R1 проходит без плейсхолдеров' -cmd 'go test -race ./pkg' | jq -c '[.scenario_evidence]')`,
 	} {
 		if !strings.Contains(resumePrompt, want) {
 			t.Fatalf("buildResumePrompt missing %q:\n%s", want, resumePrompt)
