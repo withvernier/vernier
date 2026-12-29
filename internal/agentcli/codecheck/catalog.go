@@ -305,6 +305,10 @@ func runArchCheckReflexion(opts ArchCheckOptions) (object, error) {
 	if err != nil {
 		return nil, err
 	}
+	errorHygiene, err := checkErrorHygieneGit(context.Background(), opts.Dir, opts.BaseRef)
+	if err != nil {
+		return nil, err
+	}
 	out := FormatReflexionOutput(catalog.Architecture, report, opts.Strict, opts.Full || opts.Verbose)
 	if !ratchet.OK {
 		out["adr_mediation_ratchet"] = ratchet
@@ -317,6 +321,9 @@ func runArchCheckReflexion(opts ArchCheckOptions) (object, error) {
 	}
 	if !vendorHygiene.OK {
 		out["desk_vendor_hygiene"] = vendorHygiene
+	}
+	if !errorHygiene.OK {
+		out["error_hygiene"] = errorHygiene
 	}
 	if !opts.ReportOnly && !report.OK {
 		return out, fmt.Errorf("обнаружены расхождения архитектуры (divergences): %d", len(report.Divergences))
@@ -349,7 +356,7 @@ func runArchCheckReflexion(opts ArchCheckOptions) (object, error) {
 		}
 		return out, formatDeskVendorHygieneError(vendorHygiene)
 	}
-	return out, nil
+	return applyErrorHygieneStrict(out, errorHygiene, opts.Strict && !opts.ReportOnly)
 }
 
 func runArchCheckErosion(opts ArchCheckOptions) (object, error) {
