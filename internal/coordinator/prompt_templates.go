@@ -153,10 +153,19 @@ func RenderPromptTemplate(name string, data any) (string, error) {
 	return renderPromptTemplateSource(name, string(raw), data)
 }
 
-func renderEmbeddedOrUserPrompt(name string, data any) string {
+func renderEmbeddedOrUserPromptWithError(name string, data any) (string, error) {
 	out, err := RenderPromptTemplate(name, data)
 	if err != nil {
-		panic(fmt.Sprintf("coordinator: failed to render prompt template %q: %v", name, err))
+		return "", fmt.Errorf("coordinator: failed to render prompt template %q: %w", name, err)
+	}
+	return out, nil
+}
+
+func renderEmbeddedOrUserPrompt(name string, data any) string {
+	out, err := renderEmbeddedOrUserPromptWithError(name, data)
+	if err != nil {
+		log.Printf("vernier: %v", err)
+		return ""
 	}
 	return out
 }

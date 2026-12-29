@@ -375,6 +375,22 @@ func TestChiefFastChatUsesFastBuiltinPresetWhenBinaryOnPath(t *testing.T) {
 	if reqs := exec.snapshotReqs(); len(reqs) != 1 || reqs[0].ProfileID != "agy-fast" || coordinator.ValidateZeroToolProfile(reqs[0].Profile) != nil || reqs[0].WorkDir == eng.ProjectWorkDir() {
 		t.Fatalf("expected hardened zero-tool builtin agy-fast in temp dir, got reqs=%+v", reqs)
 	}
+	f.app.coordination().CoordinatorEngine().SetRunnerProfile("corp-chief", coordinator.RunnerProfile{Label: "Corp Chief", Binary: "/opt/bin/claude", Parser: coordinator.ParserClaudeJSONL, PromptMode: coordinator.PromptModeStdin})
+	if _, err := dbgen.New(f.app.db).CoordinatorChiefUpdateSettings(t.Context(), dbgen.CoordinatorChiefUpdateSettingsParams{ChiefEnabled: false, ChiefProfile: "corp-chief", IntakeProfile: "claude", CoalesceWindowMs: 3000, MaxTurnsPerSession: 10, InterventionBudgetPct: 50}); err != nil {
+		t.Fatalf("update chief profile to custom metadata profile: %v", err)
+	}
+	f.app.coordination().SetCoordinatorLookPath(func(bin string) (string, error) {
+		if bin == "agy" || bin == "claude" {
+			return "/usr/local/bin/" + bin, nil
+		}
+		return "", errors.New("not found")
+	})
+	if _, err := eng.Wake(t.Context(), coordination.CoordinatorChiefWakeRequest{Instruction: "что ты умеешь?"}); err != nil {
+		t.Fatalf("Wake with custom metadata profile: %v", err)
+	}
+	if reqs := exec.snapshotReqs(); len(reqs) != 2 || reqs[1].ProfileID != "claude-haiku" {
+		t.Fatalf("expected custom claude-binary chief profile to resolve claude-haiku via metadata, got reqs=%+v", reqs)
+	}
 }
 
 func TestChiefFastChatRejectsAuditTextFailClosed(t *testing.T) {
