@@ -3,6 +3,7 @@ package codecheck
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -193,7 +194,7 @@ func tryPostEvalOutcomeOnce(
 		Part     string `json:"part"`
 	}
 	if err := c.RequestForPart(ctx, "POST", "/api/check-outcome", raw, &reply, bound.Part); err != nil {
-		if strings.Contains(err.Error(), "снимок устарел") {
+		if errors.Is(err, deskclient.ErrStale) {
 			return false, true, err.Error()
 		}
 		if hasExtendedOutcomeFields(checks) && isUnsupportedOutcomeFieldError(err) {
@@ -249,7 +250,7 @@ func retryPostLegacyEvalOutcome(ctx context.Context, c deskclient.Client, payloa
 		Part     string `json:"part"`
 	}
 	if err := c.RequestForPart(ctx, "POST", "/api/check-outcome", raw, &reply, part); err != nil {
-		if strings.Contains(err.Error(), "снимок устарел") {
+		if errors.Is(err, deskclient.ErrStale) {
 			return false, true, err.Error()
 		}
 		return false, false, err.Error()
