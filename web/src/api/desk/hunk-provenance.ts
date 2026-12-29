@@ -4,8 +4,18 @@ import {
   useQuery,
 } from "@tanstack/react-query";
 import * as React from "react";
-import { z } from "zod";
-import { deskFetch, getDeskApiError } from "./http-helpers";
+import {
+  getReviewProvenance as getReviewProvenanceApi,
+  getTaskProvenance as getTaskProvenanceApi,
+} from "@/api/generated/desk";
+import type {
+  FileProvenance as GeneratedFileProvenance,
+  HunkProvenance as GeneratedHunkProvenance,
+  ProvenanceReport as GeneratedProvenanceReport,
+  ProvenanceSummary as GeneratedProvenanceSummary,
+  ReviewProvenanceResponse as GeneratedReviewProvenanceResponse,
+} from "@/api/generated/model";
+import { getDeskApiError } from "./http-helpers";
 
 export const PROVENANCE_LABELS = [
   "agent_observed",
@@ -44,114 +54,154 @@ export const PROVENANCE_REASONS = [
 ] as const;
 export type ProvenanceReason = (typeof PROVENANCE_REASONS)[number];
 
-const optionalPositiveInt = z
-  .number()
-  .int()
-  .nonnegative()
-  .nullable()
-  .transform((v) => (typeof v === "number" && v > 0 ? v : undefined))
-  .optional();
+const PROVENANCE_LABEL_SET = new Set<string>(PROVENANCE_LABELS);
+const PROVENANCE_COVERAGE_SET = new Set<string>(PROVENANCE_COVERAGES);
+const PROVENANCE_EPISTEMIC_SET = new Set<string>(PROVENANCE_EPISTEMICS);
 
-const optionalString = z
-  .string()
-  .nullable()
-  .transform((v) => {
-    const trimmed = v?.trim();
-    return trimmed ? trimmed : undefined;
-  })
-  .optional();
-
-export const hunkProvenanceSchema = z.object({
-  path: z.string(),
-  old_blob_oid: optionalString,
-  new_blob_oid: optionalString,
-  hunk_header: z.string().default(""),
-  hunk_fingerprint: z.string().default(""),
-  label: z.enum(PROVENANCE_LABELS),
-  epistemic: z.enum(PROVENANCE_EPISTEMICS),
-  reason: z.string().default(""),
-  run_id: optionalPositiveInt,
-});
-export type HunkProvenance = z.infer<typeof hunkProvenanceSchema>;
-
-export const fileProvenanceSchema = z.object({
-  path: z.string(),
-  status: optionalString,
-  old_blob_oid: optionalString,
-  new_blob_oid: optionalString,
-  label: z.enum(PROVENANCE_LABELS),
-  epistemic: z.enum(PROVENANCE_EPISTEMICS),
-  reason: z.string().default(""),
-  run_id: optionalPositiveInt,
-  hunks: z
-    .array(hunkProvenanceSchema)
-    .nullable()
-    .optional()
-    .transform((items) => items ?? []),
-});
-export type FileProvenance = z.infer<typeof fileProvenanceSchema>;
-
-export const provenanceSummarySchema = z.object({
-  total_files: z.number().int().nonnegative().default(0),
-  agent_observed: z.number().int().nonnegative().default(0),
-  blind_edit: z.number().int().nonnegative().default(0),
-  carried_over: z.number().int().nonnegative().default(0),
-  human_direct: z.number().int().nonnegative().default(0),
-  unobserved_diff: z.number().int().nonnegative().default(0),
-  not_observed: z.number().int().nonnegative().default(0),
-});
-export type ProvenanceSummary = z.infer<typeof provenanceSummarySchema>;
-
-const EMPTY_SUMMARY: ProvenanceSummary = {
-  total_files: 0,
-  agent_observed: 0,
-  blind_edit: 0,
-  carried_over: 0,
-  human_direct: 0,
-  unobserved_diff: 0,
-  not_observed: 0,
+export type HunkProvenance = Omit<GeneratedHunkProvenance, "label" | "epistemic"> & {
+  label: ProvenanceLabel;
+  epistemic: ProvenanceEpistemic;
 };
 
-export const provenanceReportSchema = z.object({
-  epistemic: z.enum(PROVENANCE_EPISTEMICS),
-  coverage: z.enum(PROVENANCE_COVERAGES),
-  run_id: optionalPositiveInt,
-  files: z
-    .array(fileProvenanceSchema)
-    .nullable()
-    .optional()
-    .transform((items) => items ?? []),
-  unobserved_paths: z
-    .array(z.string())
-    .nullable()
-    .optional()
-    .transform((items) => items ?? []),
-  has_unobserved_diff: z.boolean().default(false),
-  summary: provenanceSummarySchema.optional().transform((s) => s ?? EMPTY_SUMMARY),
-});
-export type ProvenanceReport = z.infer<typeof provenanceReportSchema>;
+export type FileProvenance = Omit<
+  GeneratedFileProvenance,
+  "label" | "epistemic" | "hunks"
+> & {
+  label: ProvenanceLabel;
+  epistemic: ProvenanceEpistemic;
+  hunks: HunkProvenance[];
+};
 
-export const reviewProvenanceResponseSchema = z.object({
-  rev: z.number().int().nonnegative().default(0),
-  task_id: z.string(),
-  task: optionalString,
-  request_id: z.number().int().nonnegative().default(0),
-  part: optionalString,
-  repo: optionalString,
-  base_sha: optionalString,
-  base_tree_sha: optionalString,
-  head_sha: optionalString,
-  tree_sha: optionalString,
-  prev_request_id: optionalPositiveInt,
-  run_id: optionalPositiveInt,
-  has_snapshot: z.boolean().default(false),
-  provenance: provenanceReportSchema,
-});
-export type ReviewProvenanceResponse = z.infer<typeof reviewProvenanceResponseSchema>;
+export type ProvenanceSummary = GeneratedProvenanceSummary;
+
+export type ProvenanceReport = Omit<
+  GeneratedProvenanceReport,
+  "epistemic" | "coverage" | "files" | "unobserved_paths"
+> & {
+  epistemic: ProvenanceEpistemic;
+  coverage: ProvenanceCoverage;
+  files: FileProvenance[];
+  unobserved_paths: string[];
+};
+
+export type ReviewProvenanceResponse = Omit<
+  GeneratedReviewProvenanceResponse,
+  "provenance"
+> & {
+  provenance: ProvenanceReport;
+};
 
 export interface TaskProvenanceParams {
   part?: string;
   requestId?: number;
+}
+
+function optionalPositiveInt(value: number | null | undefined): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) && value > 0
+    ? value
+    : undefined;
+}
+
+function optionalTrimmedString(value: string | null | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+function assertProvenanceLabel(value: string): ProvenanceLabel {
+  if (!PROVENANCE_LABEL_SET.has(value)) {
+    throw new Error(`Invalid provenance label: ${String(value)}`);
+  }
+  return value as ProvenanceLabel;
+}
+
+function assertProvenanceEpistemic(value: string): ProvenanceEpistemic {
+  if (!PROVENANCE_EPISTEMIC_SET.has(value)) {
+    throw new Error(`Invalid provenance epistemic: ${String(value)}`);
+  }
+  return value as ProvenanceEpistemic;
+}
+
+function assertProvenanceCoverage(value: string): ProvenanceCoverage {
+  if (!PROVENANCE_COVERAGE_SET.has(value)) {
+    throw new Error(`Invalid provenance coverage: ${String(value)}`);
+  }
+  return value as ProvenanceCoverage;
+}
+
+function normalizeHunkProvenance(raw: GeneratedHunkProvenance): HunkProvenance {
+  return {
+    path: raw.path,
+    old_blob_oid: optionalTrimmedString(raw.old_blob_oid),
+    new_blob_oid: optionalTrimmedString(raw.new_blob_oid),
+    hunk_header: raw.hunk_header ?? "",
+    hunk_fingerprint: raw.hunk_fingerprint ?? "",
+    label: assertProvenanceLabel(raw.label),
+    epistemic: assertProvenanceEpistemic(raw.epistemic),
+    reason: raw.reason ?? "",
+    run_id: optionalPositiveInt(raw.run_id),
+  };
+}
+
+function normalizeFileProvenance(raw: GeneratedFileProvenance): FileProvenance {
+  return {
+    path: raw.path,
+    status: optionalTrimmedString(raw.status),
+    old_blob_oid: optionalTrimmedString(raw.old_blob_oid),
+    new_blob_oid: optionalTrimmedString(raw.new_blob_oid),
+    label: assertProvenanceLabel(raw.label),
+    epistemic: assertProvenanceEpistemic(raw.epistemic),
+    reason: raw.reason ?? "",
+    run_id: optionalPositiveInt(raw.run_id),
+    hunks: Array.isArray(raw.hunks) ? raw.hunks.map(normalizeHunkProvenance) : [],
+  };
+}
+
+function normalizeProvenanceSummary(
+  raw: Partial<GeneratedProvenanceSummary> | undefined,
+): ProvenanceSummary {
+  return {
+    total_files: raw?.total_files ?? 0,
+    agent_observed: raw?.agent_observed ?? 0,
+    blind_edit: raw?.blind_edit ?? 0,
+    carried_over: raw?.carried_over ?? 0,
+    human_direct: raw?.human_direct ?? 0,
+    unobserved_diff: raw?.unobserved_diff ?? 0,
+    not_observed: raw?.not_observed ?? 0,
+  };
+}
+
+function normalizeReviewProvenance(
+  raw: GeneratedReviewProvenanceResponse,
+): ReviewProvenanceResponse {
+  const report = raw.provenance;
+  return {
+    rev: raw.rev ?? 0,
+    task_id: raw.task_id,
+    task: optionalTrimmedString(raw.task),
+    request_id: raw.request_id ?? 0,
+    part: optionalTrimmedString(raw.part),
+    repo: optionalTrimmedString(raw.repo),
+    base_sha: optionalTrimmedString(raw.base_sha),
+    base_tree_sha: optionalTrimmedString(raw.base_tree_sha),
+    head_sha: optionalTrimmedString(raw.head_sha),
+    tree_sha: optionalTrimmedString(raw.tree_sha),
+    prev_request_id: optionalPositiveInt(raw.prev_request_id),
+    run_id: optionalPositiveInt(raw.run_id),
+    has_snapshot: Boolean(raw.has_snapshot),
+    provenance: {
+      epistemic: assertProvenanceEpistemic(report.epistemic),
+      coverage: assertProvenanceCoverage(report.coverage),
+      run_id: optionalPositiveInt(report.run_id),
+      files: Array.isArray(report.files)
+        ? report.files.map(normalizeFileProvenance)
+        : [],
+      unobserved_paths: Array.isArray(report.unobserved_paths)
+        ? report.unobserved_paths
+        : [],
+      has_unobserved_diff: Boolean(report.has_unobserved_diff),
+      summary: normalizeProvenanceSummary(report.summary),
+    },
+  };
 }
 
 const INERT_PROVENANCE_QUERY_CLIENT = new QueryClient({
@@ -251,15 +301,11 @@ export async function getReviewProvenance(
   if (!cleanId) {
     throw new Error("Positive review request ID is required for provenance.");
   }
-  const raw = await deskFetch<unknown>(
-    `/api/reviews/${encodeURIComponent(cleanId)}/provenance`,
-    {
-      method: "GET",
-      cache: "no-store",
-      signal,
-    },
-  );
-  return reviewProvenanceResponseSchema.parse(raw);
+  const raw = await getReviewProvenanceApi(encodeURIComponent(cleanId), {
+    cache: "no-store",
+    signal,
+  });
+  return normalizeReviewProvenance(raw);
 }
 
 export async function getTaskProvenance(
@@ -271,19 +317,15 @@ export async function getTaskProvenance(
   if (!cleanRef) {
     throw new Error("Task reference is required for provenance.");
   }
-  const raw = await deskFetch<unknown>(
-    `/api/tasks/${encodeURIComponent(cleanRef)}/provenance`,
+  const raw = await getTaskProvenanceApi(
+    encodeURIComponent(cleanRef),
     {
-      method: "GET",
-      cache: "no-store",
-      signal,
-      query: {
-        part: normalizePartFilter(params?.part),
-        request_id: normalizeRequestIdFilter(params?.requestId),
-      },
+      part: normalizePartFilter(params?.part),
+      request_id: normalizeRequestIdFilter(params?.requestId),
     },
+    { cache: "no-store", signal },
   );
-  return reviewProvenanceResponseSchema.parse(raw);
+  return normalizeReviewProvenance(raw);
 }
 
 export function useReviewProvenance(

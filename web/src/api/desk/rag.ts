@@ -1,4 +1,23 @@
-import { deskFetch, getDeskApiError } from "./http-helpers";
+import {
+  deleteRagSource,
+  ingestRagDocs,
+  ingestRagFolder,
+  ingestRagPackages,
+  listRagSources,
+  pullRagModel,
+  readRagDocument,
+  reindexRag,
+  searchRag,
+  syncRagDocs,
+  upsertRagSource,
+} from "@/api/generated/desk";
+import type {
+  RAGSourceItem,
+  RagDocsIngestRequest,
+  RagFolderIngestRequest,
+  RagSyncDocsRequest,
+} from "@/api/generated/model";
+import { getDeskApiError } from "./http-helpers";
 
 export type RAGAuthority = 1 | 2 | 3 | 4;
 export type RAGTrust = "trusted" | "untrusted";
@@ -155,6 +174,42 @@ export interface RAGReadResponse {
   content?: string;
 }
 
+function toRAGAuthority(value: number | undefined): RAGAuthority {
+  if (value === 1 || value === 2 || value === 3 || value === 4) return value;
+  return 3;
+}
+
+function toRAGTrust(value: string | undefined): RAGTrust {
+  return value === "trusted" ? "trusted" : "untrusted";
+}
+
+function normalizeRAGSource(raw: RAGSourceItem): RAGSource {
+  return {
+    source_key: raw.source_key,
+    title: raw.title,
+    root_path: raw.root_path,
+    authority: toRAGAuthority(raw.authority),
+    trust: toRAGTrust(raw.trust),
+    include_globs: Array.isArray(raw.include_globs) ? raw.include_globs : undefined,
+    doc_count: raw.doc_count,
+    chunk_count: raw.chunk_count,
+    embedded_count: raw.embedded_count,
+    last_indexed_at: raw.last_indexed_at,
+  };
+}
+
+function normalizeEmbedder(
+  raw: { provider: string; model: string; available: boolean; mode: string } | undefined,
+): RAGEmbedderStatus | undefined {
+  if (!raw) return undefined;
+  return {
+    provider: raw.provider,
+    model: raw.model,
+    available: raw.available,
+    mode: raw.mode === "hybrid" ? "hybrid" : "lexical_only",
+  };
+}
+
 export async function getRAGSources(): Promise<{
   available: boolean;
   sources: RAGSource[];
@@ -162,11 +217,11 @@ export async function getRAGSources(): Promise<{
   runtime: RAGRuntimeStatus | undefined;
 }> {
   try {
-    const data = await deskFetch<RAGSourcesResponse>("/api/rag/sources");
+    const data = await listRagSources();
     return {
       available: true,
-      sources: Array.isArray(data?.sources) ? data.sources : [],
-      embedder: data?.embedder,
+      sources: Array.isArray(data?.sources) ? data.sources.map(normalizeRAGSource) : [],
+      embedder: normalizeEmbedder(data?.embedder),
       runtime: data?.runtime,
     };
   } catch (err) {
@@ -185,92 +240,107 @@ export async function getRAGSources(): Promise<{
 export async function postRAGModelPull(
   role: "embed" | "rerank" = "embed",
 ): Promise<RAGPullModelResponse> {
-  return deskFetch<RAGPullModelResponse>("/api/rag/models/pull", {
-    method: "POST",
-    json: { role },
-  });
+  const data = await pullRagModel({ role });
+  return {
+    role: data.role === "rerank" ? "rerank" : "embed",
+    model: data.model,
+    embedder: normalizeEmbedder(data.embedder),
+    runtime: data.runtime,
+  };
 }
 
-export function getRAGSourceDocuments(
+export async function getRAGSourceDocuments(
   sourceKey: string,
   offset: number,
   signal?: AbortSignal,
 ): Promise<RAGSourceDocumentsResponse> {
-  return deskFetch<RAGSourceDocumentsResponse>("/api/rag/sources", {
-    query: { documents_for: sourceKey, offset },
-    signal,
-  });
+  const data = await listRagSources(
+    { documents_for: sourceKey, offset: String(offset) },
+    { signal },
+  );
+  return {
+    source_key: data.source_key ?? sourceKey,
+    documents: Array.isArray(data.documents)
+      ? data.documents.map((doc) => ({
+          ...doc,
+          authority: toRAGAuthority(doc.authority),
+          trust: toRAGTrust(doc.trust),
+        }))
+      : [],
+    total: data.total ?? 0,
+    limit: data.limit ?? 0,
+    offset: data.offset ?? offset,
+  };
 }
 
 export async function postRAGSource(
   payload: RAGCreateSourcePayload,
 ): Promise<RAGSource> {
-  const body: RAGCreateSourcePayload = {
+  const data = await upsertRagSource({
     source_key: payload.source_key.trim(),
     title: payload.title.trim(),
     root_path: payload.root_path.trim(),
     authority: payload.authority,
     trust: payload.trust,
     ...(payload.include_globs?.length ? { include_globs: payload.include_globs } : {}),
-  };
-  const data = await deskFetch<{ source: RAGSource }>("/api/rag/sources", {
-    method: "POST",
-    json: body,
   });
-  return data.source;
+  return normalizeRAGSource(data.source);
 }
 
 export async function deleteRAGSourceByKey(sourceKey: string): Promise<boolean> {
-  const data = await deskFetch<{ deleted: boolean }>(
-    `/api/rag/sources/${encodeURIComponent(sourceKey)}`,
-    { method: "DELETE" },
-  );
+  const data = await deleteRagSource(encodeURIComponent(sourceKey));
   return Boolean(data?.deleted);
 }
 
 export async function postRAGReindex(
   sourceKey?: string,
 ): Promise<RAGReindexResponse> {
-  return deskFetch<RAGReindexResponse>("/api/rag/reindex", {
-    method: "POST",
-    json: sourceKey ? { source_key: sourceKey } : {},
-  });
+  return reindexRag(sourceKey ? { source_key: sourceKey } : {});
 }
 
-export function postRAGIngestDocs(
+function normalizeIngestResponse(
+  data: Awaited<ReturnType<typeof ingestRagDocs>>,
+): RAGIngestResponse {
+  return {
+    indexed_docs: data.indexed_docs,
+    indexed_chunks: data.indexed_chunks,
+    embedded_chunks: data.embedded_chunks,
+    skipped_unchanged: data.skipped_unchanged,
+    mode: data.mode,
+    source: data.source ? normalizeRAGSource(data.source) : undefined,
+    sources: Array.isArray(data.sources) ? data.sources.map(normalizeRAGSource) : undefined,
+  };
+}
+
+export async function postRAGIngestDocs(
   payload: RAGIngestDocsPayload,
 ): Promise<RAGIngestResponse> {
-  return deskFetch<RAGIngestResponse>("/api/rag/ingest/docs", {
-    method: "POST",
-    json: payload,
-  });
+  const data = await ingestRagDocs(payload as unknown as RagDocsIngestRequest);
+  return normalizeIngestResponse(data);
 }
 
-export function postRAGSyncDocs(
+export async function postRAGSyncDocs(
   payload: RAGSyncDocsPayload = {},
 ): Promise<RAGIngestResponse> {
-  return deskFetch<RAGIngestResponse>("/api/rag/sync/docs", {
-    method: "POST",
-    json: payload,
-  });
+  const data = await syncRagDocs(payload as RagSyncDocsRequest);
+  return normalizeIngestResponse(data);
 }
 
-export function postRAGIngestPackages(
+export async function postRAGIngestPackages(
   payload: RAGIngestPackagesPayload = {},
 ): Promise<RAGIngestResponse> {
-  return deskFetch<RAGIngestResponse>("/api/rag/ingest/packages", {
-    method: "POST",
-    json: payload,
+  const data = await ingestRagPackages({
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
   });
+  return normalizeIngestResponse(data);
 }
 
-export function postRAGIngestFolder(
+export async function postRAGIngestFolder(
   payload: RAGIngestFolderPayload,
 ): Promise<RAGIngestResponse> {
-  return deskFetch<RAGIngestResponse>("/api/rag/ingest/folder", {
-    method: "POST",
-    json: payload,
-  });
+  const data = await ingestRagFolder(payload as unknown as RagFolderIngestRequest);
+  return normalizeIngestResponse(data);
 }
 
 export async function getRAGSearch(params: {
@@ -279,17 +349,21 @@ export async function getRAGSearch(params: {
   authority?: RAGAuthority;
   limit?: number;
 }): Promise<RAGSearchResponse> {
-  const data = await deskFetch<RAGSearchResponse>("/api/rag/search", {
-    query: {
-      q: params.q.trim(),
-      limit: params.limit ?? 8,
-      source: params.source?.trim() || undefined,
-      authority: params.authority || undefined,
-    },
+  const data = await searchRag({
+    q: params.q.trim(),
+    limit: String(params.limit ?? 8),
+    source: params.source?.trim() || undefined,
+    authority: params.authority ? String(params.authority) : undefined,
   });
   return {
     mode: data?.mode === "hybrid" ? "hybrid" : "lexical_only",
-    hits: Array.isArray(data?.hits) ? data.hits : [],
+    hits: Array.isArray(data?.hits)
+      ? data.hits.map((hit) => ({
+          ...hit,
+          authority: toRAGAuthority(hit.authority),
+          trust: toRAGTrust(hit.trust),
+        }))
+      : [],
   };
 }
 
@@ -298,8 +372,13 @@ export async function getRAGRead(
   maxBytes = 12000,
   signal?: AbortSignal,
 ): Promise<RAGReadResponse> {
-  return deskFetch<RAGReadResponse>("/api/rag/read", {
-    query: { uri, max_bytes: maxBytes },
-    signal,
-  });
+  const data = await readRagDocument(
+    { uri, max_bytes: String(maxBytes) },
+    { signal },
+  );
+  return {
+    ...data,
+    authority: toRAGAuthority(data.authority),
+    trust: toRAGTrust(data.trust),
+  };
 }

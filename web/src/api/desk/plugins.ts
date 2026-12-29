@@ -1,4 +1,14 @@
-import { deskFetch, getDeskApiError } from "./http-helpers";
+import {
+  deletePluginSecret as deletePluginSecretApi,
+  disablePlugin as disablePluginApi,
+  enablePlugin as enablePluginApi,
+  listPlugins as listPluginsApi,
+  patchPluginConfig as patchPluginConfigApi,
+  putPluginSecret as putPluginSecretApi,
+  testPlugin as testPluginApi,
+  trustPlugin as trustPluginApi,
+} from "@/api/generated/desk";
+import { getDeskApiError } from "./http-helpers";
 
 export const MAX_PLUGIN_SCHEMA_FIELDS = 32;
 export const MAX_PLUGIN_ARRAY_ITEMS = 64;
@@ -340,10 +350,10 @@ export function formatPluginApiError(err: unknown, fallback: string): string {
 }
 
 export async function fetchPlugins(signal?: AbortSignal): Promise<PluginInfo[]> {
-  const data = await deskFetch<PluginListResponse | RawPluginInfo[] | undefined>(
-    "/api/plugins",
-    { method: "GET", signal },
-  );
+  const data = (await listPluginsApi({ signal })) as
+    | PluginListResponse
+    | RawPluginInfo[]
+    | undefined;
   const rawList = Array.isArray(data) ? data : (data?.plugins ?? []);
   return rawList
     .map((item) => normalizePluginInfo(item))
@@ -351,34 +361,30 @@ export async function fetchPlugins(signal?: AbortSignal): Promise<PluginInfo[]> 
 }
 
 export async function enablePlugin(id: string): Promise<PluginInfo | null> {
-  const data = await deskFetch<PluginMutationResponse | undefined>(
-    `/api/plugins/${encodeURIComponent(id)}/enable`,
-    { method: "POST" },
-  );
+  const data = (await enablePluginApi(encodeURIComponent(id))) as
+    | PluginMutationResponse
+    | undefined;
   return unwrapPluginResponse(data);
 }
 
 export async function disablePlugin(id: string): Promise<PluginInfo | null> {
-  const data = await deskFetch<PluginMutationResponse | undefined>(
-    `/api/plugins/${encodeURIComponent(id)}/disable`,
-    { method: "POST" },
-  );
+  const data = (await disablePluginApi(encodeURIComponent(id))) as
+    | PluginMutationResponse
+    | undefined;
   return unwrapPluginResponse(data);
 }
 
 export async function trustPlugin(id: string): Promise<PluginInfo | null> {
-  const data = await deskFetch<PluginMutationResponse | undefined>(
-    `/api/plugins/${encodeURIComponent(id)}/trust`,
-    { method: "POST" },
-  );
+  const data = (await trustPluginApi(encodeURIComponent(id))) as
+    | PluginMutationResponse
+    | undefined;
   return unwrapPluginResponse(data);
 }
 
 export async function testPlugin(id: string): Promise<PluginHealthTestResult> {
-  const data = await deskFetch<Partial<PluginHealthTestResult> | undefined>(
-    `/api/plugins/${encodeURIComponent(id)}/test`,
-    { method: "POST" },
-  );
+  const data = (await testPluginApi(encodeURIComponent(id))) as
+    | Partial<PluginHealthTestResult>
+    | undefined;
   return {
     ok: Boolean(data?.ok),
     status: (data?.status ?? (data?.ok ? "ok" : "error")).trim(),
@@ -391,10 +397,9 @@ export async function updatePluginConfig(
   id: string,
   config: Record<string, unknown>,
 ): Promise<PluginInfo | null> {
-  const data = await deskFetch<PluginMutationResponse | undefined>(
-    `/api/plugins/${encodeURIComponent(id)}/config`,
-    { method: "PATCH", json: config },
-  );
+  const data = (await patchPluginConfigApi(encodeURIComponent(id), config)) as
+    | PluginMutationResponse
+    | undefined;
   return unwrapPluginResponse(data);
 }
 
@@ -403,10 +408,11 @@ export async function setPluginSecret(
   key: string,
   value: string,
 ): Promise<PluginSecretStatus> {
-  const data = await deskFetch<PluginSecretResponse | undefined>(
-    `/api/plugins/${encodeURIComponent(id)}/secrets/${encodeURIComponent(key)}`,
-    { method: "PUT", json: { value } },
-  );
+  const data = (await putPluginSecretApi(
+    encodeURIComponent(id),
+    encodeURIComponent(key),
+    { value },
+  )) as PluginSecretResponse | undefined;
   const src = data?.secret ?? data;
   return {
     configured: src?.configured ?? true,
@@ -418,8 +424,5 @@ export async function deletePluginSecret(
   id: string,
   key: string,
 ): Promise<void> {
-  await deskFetch<void>(
-    `/api/plugins/${encodeURIComponent(id)}/secrets/${encodeURIComponent(key)}`,
-    { method: "DELETE" },
-  );
+  await deletePluginSecretApi(encodeURIComponent(id), encodeURIComponent(key));
 }

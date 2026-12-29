@@ -27,10 +27,21 @@ import type {
   ActionResult,
   ActionabilityResponse,
   ActivityTimelineResponse,
+  ActorGitSecretSummary,
   AgentFleetLogsResponse,
   AgentFleetStatusResponse,
+  AgentFrictionListResponse,
+  AgentFrictionSubmitResponse,
   AgentMergeChecksResponse,
   ApproveRequest,
+  AuthGitSecretDeleteResponse,
+  AuthGitSecretsListResponse,
+  AuthLogoutResponse,
+  AuthMeResponse,
+  AuthMemberDeleteResponse,
+  AuthMembersListResponse,
+  AuthTokenRevokeResponse,
+  AuthTokensListResponse,
   AutonomyAuditLog,
   BatchRiskPlan,
   BlobCreateRequest,
@@ -79,9 +90,13 @@ import type {
   CoordinatorJournalPinRequest,
   CoordinatorStatusResponse,
   CreateOperatorHunkNoteInput,
+  CreateRequest,
+  CreateTokenRequest,
+  CreatedAPIToken,
   DaySummaryResponse,
   DecideBatchRequest,
   DecideBatchResponse,
+  DeleteAuthGitSecretParams,
   DeleteOperatorHunkNoteResponse,
   DiffRunSnapshotsParams,
   Dispatch,
@@ -91,12 +106,15 @@ import type {
   ErrorModel,
   ExitInterviewRequest,
   ExitInterviewResponse,
+  FetchResult,
+  FrictionSubmitRequest,
   GetActionabilityParams,
   GetActivityTimelineParams,
   GetAgentCoordinatorFleetLogsParams,
   GetAgentCoordinatorIntakeParams,
   GetAgentCoordinatorJournalParams,
   GetAgentMergeChecksParams,
+  GetAgentResearchPaperParams,
   GetClaimsParams,
   GetContextZonesParams,
   GetCoordinatorCardsParams,
@@ -108,6 +126,7 @@ import type {
   GetCoordinatorIntakeParams,
   GetCoordinatorJournalParams,
   GetGitDiffParams,
+  GetGitFilePreviewParams,
   GetHookBindingParams,
   GetKnowledgeDocParams,
   GetOptimizationMetricsParams,
@@ -115,12 +134,15 @@ import type {
   GetPrRemoteStatusParams,
   GetRunLiveStreamParams,
   GetRunnersParams,
+  GetSharedContextBriefParams,
   GetStateParams,
   GetTaskAttentionParams,
   GetTaskProvenanceParams,
   GetTelemetryParams,
   GitDiffResponse,
+  GitFilePreview,
   GitStatusResponse,
+  HTTPRegistry,
   HarnessEventIngestRequest,
   HarnessEventIngestResponse,
   Hit,
@@ -130,7 +152,16 @@ import type {
   KnowledgeDocResponse,
   KnowledgeResponse,
   LetterDetailResponse,
+  ListAgentFrictionParams,
+  ListAgentPluginSourcesParams,
+  ListCoordinatorFrictionParams,
+  ListPluginSourcesParams,
+  ListRagSourcesParams,
+  ListResponse,
+  ListReviewArtifactsParams,
   ListRunSnapshotsParams,
+  ListSignalRevisionsParams,
+  ListSignalsParams,
   ListTaskHunkNotesParams,
   LiveDiffResponse,
   LiveSnapshotRecord,
@@ -150,6 +181,7 @@ import type {
   OnboardingSetupSkillsResponse,
   OnboardingStatusResponse,
   OobDriftCheckResponse,
+  OperatorFrictionListResponse,
   OperatorHunkNote,
   OperatorHunkNotesListResponse,
   OptimizationMetricsResponse,
@@ -160,10 +192,22 @@ import type {
   PairFinishResponse,
   PairStartRequest,
   PairStartResponse,
+  PatchPluginConfigBody,
+  PinnedBriefListResponse,
+  PinnedBriefReceipt,
+  PinnedBriefUpdate,
   PlanCheck,
   PlanDiffResponse,
   PlanDraftParseRequest,
   PlanDraftParseResponse,
+  PluginHealthTestResponse,
+  PluginInfo,
+  PluginListResponse,
+  PluginSecretPutRequest,
+  PluginSecretStatusResponse,
+  PluginToolsListResponse,
+  PluginTrustRequest,
+  PostSignalParams,
   PrPreviewResponse,
   PrPublishRequest,
   PrPublishResponse,
@@ -176,8 +220,26 @@ import type {
   ProjectBranchGetResponse,
   ProjectBranchSwitchRequest,
   ProjectBranchSwitchResponse,
+  ProjectMember,
   PromoteOperatorHunkNoteInput,
   PromoteOperatorHunkNoteResponse,
+  PutSharedContextBriefParams,
+  RAGDeleteSourceResponse,
+  RAGIngestResponse,
+  RAGPullModelRequest,
+  RAGPullModelResponse,
+  RAGReadResponse,
+  RAGReindexRequest,
+  RAGReindexResponse,
+  RAGSearchResponse,
+  RAGSourcesListResponse,
+  RAGUpsertSourceRequest,
+  RAGUpsertSourceResponse,
+  RagDocsIngestRequest,
+  RagFolderIngestRequest,
+  RagSyncDocsRequest,
+  ReadRagDocumentParams,
+  Record as ReviewArtifactRecord,
   RecordWriteBlobSnapshotRequest,
   ResolveTaskAttentionRequest,
   ResolveTaskAttentionResponse,
@@ -196,8 +258,18 @@ import type {
   RunnersListResponse,
   RunnersResponse,
   SearchQueryRequest,
+  SearchRagParams,
+  SearchRequest,
   SearchResponse,
+  SearchResult,
+  SignalRevisionsListResponse,
+  SignalV1,
+  SignalV1HTTPReceipt,
+  SignalsListResponse,
   SkipRequest,
+  SourceFetchHTTPRequest,
+  SourceFetchOutcome,
+  SourceListOutcome,
   StateSnapshot,
   SyncSnapshotResponse,
   TaskAttentionResponse,
@@ -205,11 +277,15 @@ import type {
   TelemetryCreateRequest,
   TelemetryListResponse,
   TelemetryRecord,
+  ToolCallHTTPRequest,
+  ToolCallOutcome,
   TraceImportRequest,
   TraceImportResult,
   UniversalSearchRequest,
   UniversalSearchResponse,
   UpdateOperatorHunkNoteInput,
+  UpsertGitSecretRequest,
+  UpsertMemberRequest,
   WavePlanRequest,
   WavePlanResponse,
   WaveSpawnRequest,
@@ -1157,6 +1233,187 @@ export function useGetAgentCoordinatorJournalById<TData = Awaited<ReturnType<typ
 
 
 
+export const getListAgentFrictionUrl = (params?: ListAgentFrictionParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/agent/friction?${stringifiedParams}` : `/api/agent/friction`
+}
+
+/**
+ * @summary List friction reports for agents (corroboration telemetry hidden for non-operators)
+ */
+export const listAgentFriction = async (params?: ListAgentFrictionParams, options?: Parameters<typeof deskFetch>[1]): Promise<AgentFrictionListResponse> => {
+
+  return deskFetch<AgentFrictionListResponse>(getListAgentFrictionUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListAgentFrictionQueryKey = (params?: ListAgentFrictionParams,) => {
+    const queryKey = [
+    `/api/agent/friction`, ...(params ? [params] : [])
+    ] as const;
+    return queryKey;
+    }
+
+
+export const getListAgentFrictionQueryOptions = <TData = Awaited<ReturnType<typeof listAgentFriction>>, TError = ErrorModel>(params?: ListAgentFrictionParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAgentFriction>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListAgentFrictionQueryKey(params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listAgentFriction>>> = ({ signal }) => listAgentFriction(params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listAgentFriction>>, TError, TData> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listAgentFriction>>, TError> }
+}
+
+export type ListAgentFrictionQueryResult = NonNullable<Awaited<ReturnType<typeof listAgentFriction>>>
+export type ListAgentFrictionQueryError = ErrorModel
+
+
+/** @summary List friction reports for agents (corroboration telemetry hidden for non-operators) */
+export function useListAgentFriction<TData = Awaited<ReturnType<typeof listAgentFriction>>, TError = ErrorModel>(
+ params: undefined |  ListAgentFrictionParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAgentFriction>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listAgentFriction>>,
+          TError,
+          Awaited<ReturnType<typeof listAgentFriction>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listAgentFriction>>, TError> }
+/** @summary List friction reports for agents (corroboration telemetry hidden for non-operators) */
+export function useListAgentFriction<TData = Awaited<ReturnType<typeof listAgentFriction>>, TError = ErrorModel>(
+ params?: ListAgentFrictionParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAgentFriction>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listAgentFriction>>,
+          TError,
+          Awaited<ReturnType<typeof listAgentFriction>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listAgentFriction>>, TError> }
+/** @summary List friction reports for agents (corroboration telemetry hidden for non-operators) */
+export function useListAgentFriction<TData = Awaited<ReturnType<typeof listAgentFriction>>, TError = ErrorModel>(
+ params?: ListAgentFrictionParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAgentFriction>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listAgentFriction>>, TError> }
+/** @summary List friction reports for agents (corroboration telemetry hidden for non-operators) */
+export function useListAgentFriction<TData = Awaited<ReturnType<typeof listAgentFriction>>, TError = ErrorModel>(
+ params?: ListAgentFrictionParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAgentFriction>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listAgentFriction>>, TError> } {
+
+  const queryOptions = getListAgentFrictionQueryOptions(params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listAgentFriction>>, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getSubmitAgentFrictionUrl = () => {
+
+
+
+
+  return `/api/agent/friction`
+}
+
+/**
+ * @summary Submit an agent friction report
+ */
+export const submitAgentFriction = async (frictionSubmitRequest?: FrictionSubmitRequest, options?: Parameters<typeof deskFetch>[1]): Promise<AgentFrictionSubmitResponse> => {
+
+  return deskFetch<AgentFrictionSubmitResponse>(getSubmitAgentFrictionUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(frictionSubmitRequest)
+  }
+);}
+
+
+
+
+
+export const getSubmitAgentFrictionMutationKey = () => ['submitAgentFriction'] as const;
+
+export const getSubmitAgentFrictionMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof submitAgentFriction>>, TError,SubmitAgentFrictionMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof submitAgentFriction>>, TError,SubmitAgentFrictionMutationVariables, TContext> => {
+
+const mutationKey = getSubmitAgentFrictionMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof submitAgentFriction>>, SubmitAgentFrictionMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  submitAgentFriction(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SubmitAgentFrictionMutationResult = NonNullable<Awaited<ReturnType<typeof submitAgentFriction>>>
+    export type SubmitAgentFrictionMutationBody = FrictionSubmitRequest | undefined
+    export type SubmitAgentFrictionMutationError = ErrorModel
+    export type SubmitAgentFrictionMutationVariables = {data?: FrictionSubmitRequest}
+
+    /** @summary Submit an agent friction report */
+export const useSubmitAgentFriction = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof submitAgentFriction>>, TError,SubmitAgentFrictionMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof submitAgentFriction>>,
+        TError,
+        SubmitAgentFrictionMutationVariables,
+        TContext
+      > => {
+      return useMutation(getSubmitAgentFrictionMutationOptions(options), queryClient);
+    }
+
 export const getGetAgentMergeChecksUrl = (params?: GetAgentMergeChecksParams,) => {
   const normalizedParams = new URLSearchParams();
 
@@ -1265,6 +1522,1479 @@ export function useGetAgentMergeChecks<TData = Awaited<ReturnType<typeof getAgen
 
 
 
+
+export const getListAgentPluginSourcesUrl = (id: string,
+    params?: ListAgentPluginSourcesParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/agent/plugins/${id}/sources?${stringifiedParams}` : `/api/agent/plugins/${id}/sources`
+}
+
+/**
+ * @summary List external source items exposed by a plugin
+ */
+export const listAgentPluginSources = async (id: string,
+    params?: ListAgentPluginSourcesParams, options?: Parameters<typeof deskFetch>[1]): Promise<SourceListOutcome> => {
+
+  return deskFetch<SourceListOutcome>(getListAgentPluginSourcesUrl(id,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListAgentPluginSourcesQueryKey = (id: string,
+    params?: ListAgentPluginSourcesParams,) => {
+    const queryKey = [
+    `/api/agent/plugins/${id}/sources`, ...(params ? [params] : [])
+    ] as const;
+    return queryKey;
+    }
+
+
+export const getListAgentPluginSourcesQueryOptions = <TData = Awaited<ReturnType<typeof listAgentPluginSources>>, TError = ErrorModel>(id: string,
+    params?: ListAgentPluginSourcesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAgentPluginSources>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListAgentPluginSourcesQueryKey(id,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listAgentPluginSources>>> = ({ signal }) => listAgentPluginSources(id,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: id !== null && id !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listAgentPluginSources>>, TError, TData> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listAgentPluginSources>>, TError> }
+}
+
+export type ListAgentPluginSourcesQueryResult = NonNullable<Awaited<ReturnType<typeof listAgentPluginSources>>>
+export type ListAgentPluginSourcesQueryError = ErrorModel
+
+
+/** @summary List external source items exposed by a plugin */
+export function useListAgentPluginSources<TData = Awaited<ReturnType<typeof listAgentPluginSources>>, TError = ErrorModel>(
+ id: string,
+    params: undefined |  ListAgentPluginSourcesParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAgentPluginSources>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listAgentPluginSources>>,
+          TError,
+          Awaited<ReturnType<typeof listAgentPluginSources>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listAgentPluginSources>>, TError> }
+/** @summary List external source items exposed by a plugin */
+export function useListAgentPluginSources<TData = Awaited<ReturnType<typeof listAgentPluginSources>>, TError = ErrorModel>(
+ id: string,
+    params?: ListAgentPluginSourcesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAgentPluginSources>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listAgentPluginSources>>,
+          TError,
+          Awaited<ReturnType<typeof listAgentPluginSources>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listAgentPluginSources>>, TError> }
+/** @summary List external source items exposed by a plugin */
+export function useListAgentPluginSources<TData = Awaited<ReturnType<typeof listAgentPluginSources>>, TError = ErrorModel>(
+ id: string,
+    params?: ListAgentPluginSourcesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAgentPluginSources>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listAgentPluginSources>>, TError> }
+/** @summary List external source items exposed by a plugin */
+export function useListAgentPluginSources<TData = Awaited<ReturnType<typeof listAgentPluginSources>>, TError = ErrorModel>(
+ id: string,
+    params?: ListAgentPluginSourcesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAgentPluginSources>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listAgentPluginSources>>, TError> } {
+
+  const queryOptions = getListAgentPluginSourcesQueryOptions(id,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listAgentPluginSources>>, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getFetchAgentPluginSourceUrl = (id: string,) => {
+
+
+
+
+  return `/api/agent/plugins/${id}/sources/fetch`
+}
+
+/**
+ * @summary Fetch an external source item through the IFC-enforced ToolsBridge
+ */
+export const fetchAgentPluginSource = async (id: string,
+    sourceFetchHTTPRequest?: SourceFetchHTTPRequest, options?: Parameters<typeof deskFetch>[1]): Promise<SourceFetchOutcome> => {
+
+  return deskFetch<SourceFetchOutcome>(getFetchAgentPluginSourceUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(sourceFetchHTTPRequest)
+  }
+);}
+
+
+
+
+
+export const getFetchAgentPluginSourceMutationKey = () => ['fetchAgentPluginSource'] as const;
+
+export const getFetchAgentPluginSourceMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof fetchAgentPluginSource>>, TError,FetchAgentPluginSourceMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof fetchAgentPluginSource>>, TError,FetchAgentPluginSourceMutationVariables, TContext> => {
+
+const mutationKey = getFetchAgentPluginSourceMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof fetchAgentPluginSource>>, FetchAgentPluginSourceMutationVariables> = (props) => {
+          const {id,data} = props ?? {};
+
+          return  fetchAgentPluginSource(id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type FetchAgentPluginSourceMutationResult = NonNullable<Awaited<ReturnType<typeof fetchAgentPluginSource>>>
+    export type FetchAgentPluginSourceMutationBody = SourceFetchHTTPRequest | undefined
+    export type FetchAgentPluginSourceMutationError = ErrorModel
+    export type FetchAgentPluginSourceMutationVariables = {id: string;data?: SourceFetchHTTPRequest}
+
+    /** @summary Fetch an external source item through the IFC-enforced ToolsBridge */
+export const useFetchAgentPluginSource = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof fetchAgentPluginSource>>, TError,FetchAgentPluginSourceMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof fetchAgentPluginSource>>,
+        TError,
+        FetchAgentPluginSourceMutationVariables,
+        TContext
+      > => {
+      return useMutation(getFetchAgentPluginSourceMutationOptions(options), queryClient);
+    }
+
+export const getListAgentPluginToolsUrl = (id: string,) => {
+
+
+
+
+  return `/api/agent/plugins/${id}/tools`
+}
+
+/**
+ * @summary List tools exported by a plugin with IFC labels
+ */
+export const listAgentPluginTools = async (id: string, options?: Parameters<typeof deskFetch>[1]): Promise<PluginToolsListResponse> => {
+
+  return deskFetch<PluginToolsListResponse>(getListAgentPluginToolsUrl(id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListAgentPluginToolsQueryKey = (id: string,) => {
+    const queryKey = [
+    `/api/agent/plugins/${id}/tools`
+    ] as const;
+    return queryKey;
+    }
+
+
+export const getListAgentPluginToolsQueryOptions = <TData = Awaited<ReturnType<typeof listAgentPluginTools>>, TError = ErrorModel>(id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAgentPluginTools>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListAgentPluginToolsQueryKey(id);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listAgentPluginTools>>> = ({ signal }) => listAgentPluginTools(id, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: id !== null && id !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listAgentPluginTools>>, TError, TData> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listAgentPluginTools>>, TError> }
+}
+
+export type ListAgentPluginToolsQueryResult = NonNullable<Awaited<ReturnType<typeof listAgentPluginTools>>>
+export type ListAgentPluginToolsQueryError = ErrorModel
+
+
+/** @summary List tools exported by a plugin with IFC labels */
+export function useListAgentPluginTools<TData = Awaited<ReturnType<typeof listAgentPluginTools>>, TError = ErrorModel>(
+ id: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAgentPluginTools>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listAgentPluginTools>>,
+          TError,
+          Awaited<ReturnType<typeof listAgentPluginTools>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listAgentPluginTools>>, TError> }
+/** @summary List tools exported by a plugin with IFC labels */
+export function useListAgentPluginTools<TData = Awaited<ReturnType<typeof listAgentPluginTools>>, TError = ErrorModel>(
+ id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAgentPluginTools>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listAgentPluginTools>>,
+          TError,
+          Awaited<ReturnType<typeof listAgentPluginTools>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listAgentPluginTools>>, TError> }
+/** @summary List tools exported by a plugin with IFC labels */
+export function useListAgentPluginTools<TData = Awaited<ReturnType<typeof listAgentPluginTools>>, TError = ErrorModel>(
+ id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAgentPluginTools>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listAgentPluginTools>>, TError> }
+/** @summary List tools exported by a plugin with IFC labels */
+export function useListAgentPluginTools<TData = Awaited<ReturnType<typeof listAgentPluginTools>>, TError = ErrorModel>(
+ id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAgentPluginTools>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listAgentPluginTools>>, TError> } {
+
+  const queryOptions = getListAgentPluginToolsQueryOptions(id,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listAgentPluginTools>>, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getCallAgentPluginToolUrl = (id: string,) => {
+
+
+
+
+  return `/api/agent/plugins/${id}/tools/call`
+}
+
+/**
+ * @summary Invoke a plugin tool through the IFC-enforced ToolsBridge
+ */
+export const callAgentPluginTool = async (id: string,
+    toolCallHTTPRequest?: ToolCallHTTPRequest, options?: Parameters<typeof deskFetch>[1]): Promise<ToolCallOutcome> => {
+
+  return deskFetch<ToolCallOutcome>(getCallAgentPluginToolUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(toolCallHTTPRequest)
+  }
+);}
+
+
+
+
+
+export const getCallAgentPluginToolMutationKey = () => ['callAgentPluginTool'] as const;
+
+export const getCallAgentPluginToolMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof callAgentPluginTool>>, TError,CallAgentPluginToolMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof callAgentPluginTool>>, TError,CallAgentPluginToolMutationVariables, TContext> => {
+
+const mutationKey = getCallAgentPluginToolMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof callAgentPluginTool>>, CallAgentPluginToolMutationVariables> = (props) => {
+          const {id,data} = props ?? {};
+
+          return  callAgentPluginTool(id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CallAgentPluginToolMutationResult = NonNullable<Awaited<ReturnType<typeof callAgentPluginTool>>>
+    export type CallAgentPluginToolMutationBody = ToolCallHTTPRequest | undefined
+    export type CallAgentPluginToolMutationError = ErrorModel
+    export type CallAgentPluginToolMutationVariables = {id: string;data?: ToolCallHTTPRequest}
+
+    /** @summary Invoke a plugin tool through the IFC-enforced ToolsBridge */
+export const useCallAgentPluginTool = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof callAgentPluginTool>>, TError,CallAgentPluginToolMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof callAgentPluginTool>>,
+        TError,
+        CallAgentPluginToolMutationVariables,
+        TContext
+      > => {
+      return useMutation(getCallAgentPluginToolMutationOptions(options), queryClient);
+    }
+
+export const getGetAgentResearchPaperUrl = (id: string,
+    params?: GetAgentResearchPaperParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/agent/research/paper/${id}?${stringifiedParams}` : `/api/agent/research/paper/${id}`
+}
+
+/**
+ * @summary Fetch a scientific paper by arXiv, OpenAlex, Semantic Scholar, or DOI identifier
+ */
+export const getAgentResearchPaper = async (id: string,
+    params?: GetAgentResearchPaperParams, options?: Parameters<typeof deskFetch>[1]): Promise<FetchResult> => {
+
+  return deskFetch<FetchResult>(getGetAgentResearchPaperUrl(id,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetAgentResearchPaperQueryKey = (id: string,
+    params?: GetAgentResearchPaperParams,) => {
+    const queryKey = [
+    `/api/agent/research/paper/${id}`, ...(params ? [params] : [])
+    ] as const;
+    return queryKey;
+    }
+
+
+export const getGetAgentResearchPaperQueryOptions = <TData = Awaited<ReturnType<typeof getAgentResearchPaper>>, TError = ErrorModel>(id: string,
+    params?: GetAgentResearchPaperParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getAgentResearchPaper>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetAgentResearchPaperQueryKey(id,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getAgentResearchPaper>>> = ({ signal }) => getAgentResearchPaper(id,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: id !== null && id !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getAgentResearchPaper>>, TError, TData> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getAgentResearchPaper>>, TError> }
+}
+
+export type GetAgentResearchPaperQueryResult = NonNullable<Awaited<ReturnType<typeof getAgentResearchPaper>>>
+export type GetAgentResearchPaperQueryError = ErrorModel
+
+
+/** @summary Fetch a scientific paper by arXiv, OpenAlex, Semantic Scholar, or DOI identifier */
+export function useGetAgentResearchPaper<TData = Awaited<ReturnType<typeof getAgentResearchPaper>>, TError = ErrorModel>(
+ id: string,
+    params: undefined |  GetAgentResearchPaperParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getAgentResearchPaper>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getAgentResearchPaper>>,
+          TError,
+          Awaited<ReturnType<typeof getAgentResearchPaper>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getAgentResearchPaper>>, TError> }
+/** @summary Fetch a scientific paper by arXiv, OpenAlex, Semantic Scholar, or DOI identifier */
+export function useGetAgentResearchPaper<TData = Awaited<ReturnType<typeof getAgentResearchPaper>>, TError = ErrorModel>(
+ id: string,
+    params?: GetAgentResearchPaperParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getAgentResearchPaper>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getAgentResearchPaper>>,
+          TError,
+          Awaited<ReturnType<typeof getAgentResearchPaper>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getAgentResearchPaper>>, TError> }
+/** @summary Fetch a scientific paper by arXiv, OpenAlex, Semantic Scholar, or DOI identifier */
+export function useGetAgentResearchPaper<TData = Awaited<ReturnType<typeof getAgentResearchPaper>>, TError = ErrorModel>(
+ id: string,
+    params?: GetAgentResearchPaperParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getAgentResearchPaper>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getAgentResearchPaper>>, TError> }
+/** @summary Fetch a scientific paper by arXiv, OpenAlex, Semantic Scholar, or DOI identifier */
+export function useGetAgentResearchPaper<TData = Awaited<ReturnType<typeof getAgentResearchPaper>>, TError = ErrorModel>(
+ id: string,
+    params?: GetAgentResearchPaperParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getAgentResearchPaper>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getAgentResearchPaper>>, TError> } {
+
+  const queryOptions = getGetAgentResearchPaperQueryOptions(id,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getAgentResearchPaper>>, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getSearchAgentResearchUrl = () => {
+
+
+
+
+  return `/api/agent/research/search`
+}
+
+/**
+ * @summary Search scientific papers across configured research providers with IFC tainting
+ */
+export const searchAgentResearch = async (searchRequest?: SearchRequest, options?: Parameters<typeof deskFetch>[1]): Promise<SearchResult> => {
+
+  return deskFetch<SearchResult>(getSearchAgentResearchUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(searchRequest)
+  }
+);}
+
+
+
+
+
+export const getSearchAgentResearchMutationKey = () => ['searchAgentResearch'] as const;
+
+export const getSearchAgentResearchMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof searchAgentResearch>>, TError,SearchAgentResearchMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof searchAgentResearch>>, TError,SearchAgentResearchMutationVariables, TContext> => {
+
+const mutationKey = getSearchAgentResearchMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof searchAgentResearch>>, SearchAgentResearchMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  searchAgentResearch(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SearchAgentResearchMutationResult = NonNullable<Awaited<ReturnType<typeof searchAgentResearch>>>
+    export type SearchAgentResearchMutationBody = SearchRequest | undefined
+    export type SearchAgentResearchMutationError = ErrorModel
+    export type SearchAgentResearchMutationVariables = {data?: SearchRequest}
+
+    /** @summary Search scientific papers across configured research providers with IFC tainting */
+export const useSearchAgentResearch = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof searchAgentResearch>>, TError,SearchAgentResearchMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof searchAgentResearch>>,
+        TError,
+        SearchAgentResearchMutationVariables,
+        TContext
+      > => {
+      return useMutation(getSearchAgentResearchMutationOptions(options), queryClient);
+    }
+
+export const getDeleteAuthGitSecretUrl = (params?: DeleteAuthGitSecretParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/auth/git-secrets?${stringifiedParams}` : `/api/auth/git-secrets`
+}
+
+/**
+ * @summary Delete one of the caller's stored encrypted Git/PR secrets
+ */
+export const deleteAuthGitSecret = async (params?: DeleteAuthGitSecretParams, options?: Parameters<typeof deskFetch>[1]): Promise<AuthGitSecretDeleteResponse> => {
+
+  return deskFetch<AuthGitSecretDeleteResponse>(getDeleteAuthGitSecretUrl(params),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+
+export const getDeleteAuthGitSecretMutationKey = () => ['deleteAuthGitSecret'] as const;
+
+export const getDeleteAuthGitSecretMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteAuthGitSecret>>, TError,DeleteAuthGitSecretMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof deleteAuthGitSecret>>, TError,DeleteAuthGitSecretMutationVariables, TContext> => {
+
+const mutationKey = getDeleteAuthGitSecretMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof deleteAuthGitSecret>>, DeleteAuthGitSecretMutationVariables> = (props) => {
+          const {params} = props ?? {};
+
+          return  deleteAuthGitSecret(params,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DeleteAuthGitSecretMutationResult = NonNullable<Awaited<ReturnType<typeof deleteAuthGitSecret>>>
+
+    export type DeleteAuthGitSecretMutationError = ErrorModel
+    export type DeleteAuthGitSecretMutationVariables = {params?: DeleteAuthGitSecretParams}
+
+    /** @summary Delete one of the caller's stored encrypted Git/PR secrets */
+export const useDeleteAuthGitSecret = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteAuthGitSecret>>, TError,DeleteAuthGitSecretMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof deleteAuthGitSecret>>,
+        TError,
+        DeleteAuthGitSecretMutationVariables,
+        TContext
+      > => {
+      return useMutation(getDeleteAuthGitSecretMutationOptions(options), queryClient);
+    }
+
+export const getListAuthGitSecretsUrl = () => {
+
+
+
+
+  return `/api/auth/git-secrets`
+}
+
+/**
+ * @summary List metadata for the caller's encrypted Git/PR secrets
+ */
+export const listAuthGitSecrets = async ( options?: Parameters<typeof deskFetch>[1]): Promise<AuthGitSecretsListResponse> => {
+
+  return deskFetch<AuthGitSecretsListResponse>(getListAuthGitSecretsUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListAuthGitSecretsQueryKey = () => {
+    const queryKey = [
+    `/api/auth/git-secrets`
+    ] as const;
+    return queryKey;
+    }
+
+
+export const getListAuthGitSecretsQueryOptions = <TData = Awaited<ReturnType<typeof listAuthGitSecrets>>, TError = ErrorModel>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAuthGitSecrets>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListAuthGitSecretsQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listAuthGitSecrets>>> = ({ signal }) => listAuthGitSecrets({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listAuthGitSecrets>>, TError, TData> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listAuthGitSecrets>>, TError> }
+}
+
+export type ListAuthGitSecretsQueryResult = NonNullable<Awaited<ReturnType<typeof listAuthGitSecrets>>>
+export type ListAuthGitSecretsQueryError = ErrorModel
+
+
+/** @summary List metadata for the caller's encrypted Git/PR secrets */
+export function useListAuthGitSecrets<TData = Awaited<ReturnType<typeof listAuthGitSecrets>>, TError = ErrorModel>(
+  options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAuthGitSecrets>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listAuthGitSecrets>>,
+          TError,
+          Awaited<ReturnType<typeof listAuthGitSecrets>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listAuthGitSecrets>>, TError> }
+/** @summary List metadata for the caller's encrypted Git/PR secrets */
+export function useListAuthGitSecrets<TData = Awaited<ReturnType<typeof listAuthGitSecrets>>, TError = ErrorModel>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAuthGitSecrets>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listAuthGitSecrets>>,
+          TError,
+          Awaited<ReturnType<typeof listAuthGitSecrets>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listAuthGitSecrets>>, TError> }
+/** @summary List metadata for the caller's encrypted Git/PR secrets */
+export function useListAuthGitSecrets<TData = Awaited<ReturnType<typeof listAuthGitSecrets>>, TError = ErrorModel>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAuthGitSecrets>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listAuthGitSecrets>>, TError> }
+/** @summary List metadata for the caller's encrypted Git/PR secrets */
+export function useListAuthGitSecrets<TData = Awaited<ReturnType<typeof listAuthGitSecrets>>, TError = ErrorModel>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAuthGitSecrets>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listAuthGitSecrets>>, TError> } {
+
+  const queryOptions = getListAuthGitSecretsQueryOptions(options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listAuthGitSecrets>>, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getUpsertAuthGitSecretUrl = () => {
+
+
+
+
+  return `/api/auth/git-secrets`
+}
+
+/**
+ * @summary Encrypt and store a Git/PR token for the authenticated caller
+ */
+export const upsertAuthGitSecret = async (upsertGitSecretRequest?: UpsertGitSecretRequest, options?: Parameters<typeof deskFetch>[1]): Promise<ActorGitSecretSummary> => {
+
+  return deskFetch<ActorGitSecretSummary>(getUpsertAuthGitSecretUrl(),
+  {
+    ...options,
+    method: 'PUT',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(upsertGitSecretRequest)
+  }
+);}
+
+
+
+
+
+export const getUpsertAuthGitSecretMutationKey = () => ['upsertAuthGitSecret'] as const;
+
+export const getUpsertAuthGitSecretMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof upsertAuthGitSecret>>, TError,UpsertAuthGitSecretMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof upsertAuthGitSecret>>, TError,UpsertAuthGitSecretMutationVariables, TContext> => {
+
+const mutationKey = getUpsertAuthGitSecretMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof upsertAuthGitSecret>>, UpsertAuthGitSecretMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  upsertAuthGitSecret(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type UpsertAuthGitSecretMutationResult = NonNullable<Awaited<ReturnType<typeof upsertAuthGitSecret>>>
+    export type UpsertAuthGitSecretMutationBody = UpsertGitSecretRequest | undefined
+    export type UpsertAuthGitSecretMutationError = ErrorModel
+    export type UpsertAuthGitSecretMutationVariables = {data?: UpsertGitSecretRequest}
+
+    /** @summary Encrypt and store a Git/PR token for the authenticated caller */
+export const useUpsertAuthGitSecret = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof upsertAuthGitSecret>>, TError,UpsertAuthGitSecretMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof upsertAuthGitSecret>>,
+        TError,
+        UpsertAuthGitSecretMutationVariables,
+        TContext
+      > => {
+      return useMutation(getUpsertAuthGitSecretMutationOptions(options), queryClient);
+    }
+
+export const getPostAuthLogoutUrl = () => {
+
+
+
+
+  return `/api/auth/logout`
+}
+
+/**
+ * @summary Revoke the current DB-backed user session and clear the session cookie
+ */
+export const postAuthLogout = async ( options?: Parameters<typeof deskFetch>[1]): Promise<AuthLogoutResponse> => {
+
+  return deskFetch<AuthLogoutResponse>(getPostAuthLogoutUrl(),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getPostAuthLogoutMutationKey = () => ['postAuthLogout'] as const;
+
+export const getPostAuthLogoutMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postAuthLogout>>, TError,void, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof postAuthLogout>>, TError,void, TContext> => {
+
+const mutationKey = getPostAuthLogoutMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof postAuthLogout>>, void> = () => {
+
+
+          return  postAuthLogout(requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type PostAuthLogoutMutationResult = NonNullable<Awaited<ReturnType<typeof postAuthLogout>>>
+
+    export type PostAuthLogoutMutationError = ErrorModel
+
+
+    /** @summary Revoke the current DB-backed user session and clear the session cookie */
+export const usePostAuthLogout = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postAuthLogout>>, TError,void, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof postAuthLogout>>,
+        TError,
+        void,
+        TContext
+      > => {
+      return useMutation(getPostAuthLogoutMutationOptions(options), queryClient);
+    }
+
+export const getGetAuthMeUrl = () => {
+
+
+
+
+  return `/api/auth/me`
+}
+
+/**
+ * @summary Read the authenticated caller profile or 401 in remote mode
+ */
+export const getAuthMe = async ( options?: Parameters<typeof deskFetch>[1]): Promise<AuthMeResponse> => {
+
+  return deskFetch<AuthMeResponse>(getGetAuthMeUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetAuthMeQueryKey = () => {
+    const queryKey = [
+    `/api/auth/me`
+    ] as const;
+    return queryKey;
+    }
+
+
+export const getGetAuthMeQueryOptions = <TData = Awaited<ReturnType<typeof getAuthMe>>, TError = ErrorModel>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getAuthMe>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetAuthMeQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getAuthMe>>> = ({ signal }) => getAuthMe({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getAuthMe>>, TError, TData> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getAuthMe>>, TError> }
+}
+
+export type GetAuthMeQueryResult = NonNullable<Awaited<ReturnType<typeof getAuthMe>>>
+export type GetAuthMeQueryError = ErrorModel
+
+
+/** @summary Read the authenticated caller profile or 401 in remote mode */
+export function useGetAuthMe<TData = Awaited<ReturnType<typeof getAuthMe>>, TError = ErrorModel>(
+  options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getAuthMe>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getAuthMe>>,
+          TError,
+          Awaited<ReturnType<typeof getAuthMe>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getAuthMe>>, TError> }
+/** @summary Read the authenticated caller profile or 401 in remote mode */
+export function useGetAuthMe<TData = Awaited<ReturnType<typeof getAuthMe>>, TError = ErrorModel>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getAuthMe>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getAuthMe>>,
+          TError,
+          Awaited<ReturnType<typeof getAuthMe>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getAuthMe>>, TError> }
+/** @summary Read the authenticated caller profile or 401 in remote mode */
+export function useGetAuthMe<TData = Awaited<ReturnType<typeof getAuthMe>>, TError = ErrorModel>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getAuthMe>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getAuthMe>>, TError> }
+/** @summary Read the authenticated caller profile or 401 in remote mode */
+export function useGetAuthMe<TData = Awaited<ReturnType<typeof getAuthMe>>, TError = ErrorModel>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getAuthMe>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getAuthMe>>, TError> } {
+
+  const queryOptions = getGetAuthMeQueryOptions(options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getAuthMe>>, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getListAuthMembersUrl = () => {
+
+
+
+
+  return `/api/auth/members`
+}
+
+/**
+ * @summary List project members and their RBAC roles (admin-only)
+ */
+export const listAuthMembers = async ( options?: Parameters<typeof deskFetch>[1]): Promise<AuthMembersListResponse> => {
+
+  return deskFetch<AuthMembersListResponse>(getListAuthMembersUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListAuthMembersQueryKey = () => {
+    const queryKey = [
+    `/api/auth/members`
+    ] as const;
+    return queryKey;
+    }
+
+
+export const getListAuthMembersQueryOptions = <TData = Awaited<ReturnType<typeof listAuthMembers>>, TError = ErrorModel>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAuthMembers>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListAuthMembersQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listAuthMembers>>> = ({ signal }) => listAuthMembers({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listAuthMembers>>, TError, TData> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listAuthMembers>>, TError> }
+}
+
+export type ListAuthMembersQueryResult = NonNullable<Awaited<ReturnType<typeof listAuthMembers>>>
+export type ListAuthMembersQueryError = ErrorModel
+
+
+/** @summary List project members and their RBAC roles (admin-only) */
+export function useListAuthMembers<TData = Awaited<ReturnType<typeof listAuthMembers>>, TError = ErrorModel>(
+  options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAuthMembers>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listAuthMembers>>,
+          TError,
+          Awaited<ReturnType<typeof listAuthMembers>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listAuthMembers>>, TError> }
+/** @summary List project members and their RBAC roles (admin-only) */
+export function useListAuthMembers<TData = Awaited<ReturnType<typeof listAuthMembers>>, TError = ErrorModel>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAuthMembers>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listAuthMembers>>,
+          TError,
+          Awaited<ReturnType<typeof listAuthMembers>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listAuthMembers>>, TError> }
+/** @summary List project members and their RBAC roles (admin-only) */
+export function useListAuthMembers<TData = Awaited<ReturnType<typeof listAuthMembers>>, TError = ErrorModel>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAuthMembers>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listAuthMembers>>, TError> }
+/** @summary List project members and their RBAC roles (admin-only) */
+export function useListAuthMembers<TData = Awaited<ReturnType<typeof listAuthMembers>>, TError = ErrorModel>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAuthMembers>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listAuthMembers>>, TError> } {
+
+  const queryOptions = getListAuthMembersQueryOptions(options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listAuthMembers>>, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getUpsertAuthMemberUrl = () => {
+
+
+
+
+  return `/api/auth/members`
+}
+
+/**
+ * @summary Assign or update a project member role (admin-only)
+ */
+export const upsertAuthMember = async (upsertMemberRequest?: UpsertMemberRequest, options?: Parameters<typeof deskFetch>[1]): Promise<ProjectMember> => {
+
+  return deskFetch<ProjectMember>(getUpsertAuthMemberUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(upsertMemberRequest)
+  }
+);}
+
+
+
+
+
+export const getUpsertAuthMemberMutationKey = () => ['upsertAuthMember'] as const;
+
+export const getUpsertAuthMemberMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof upsertAuthMember>>, TError,UpsertAuthMemberMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof upsertAuthMember>>, TError,UpsertAuthMemberMutationVariables, TContext> => {
+
+const mutationKey = getUpsertAuthMemberMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof upsertAuthMember>>, UpsertAuthMemberMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  upsertAuthMember(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type UpsertAuthMemberMutationResult = NonNullable<Awaited<ReturnType<typeof upsertAuthMember>>>
+    export type UpsertAuthMemberMutationBody = UpsertMemberRequest | undefined
+    export type UpsertAuthMemberMutationError = ErrorModel
+    export type UpsertAuthMemberMutationVariables = {data?: UpsertMemberRequest}
+
+    /** @summary Assign or update a project member role (admin-only) */
+export const useUpsertAuthMember = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof upsertAuthMember>>, TError,UpsertAuthMemberMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof upsertAuthMember>>,
+        TError,
+        UpsertAuthMemberMutationVariables,
+        TContext
+      > => {
+      return useMutation(getUpsertAuthMemberMutationOptions(options), queryClient);
+    }
+
+export const getDeleteAuthMemberUrl = (actorId: string,) => {
+
+
+
+
+  return `/api/auth/members/${actorId}`
+}
+
+/**
+ * @summary Remove a project member while preserving the last admin (admin-only)
+ */
+export const deleteAuthMember = async (actorId: string, options?: Parameters<typeof deskFetch>[1]): Promise<AuthMemberDeleteResponse> => {
+
+  return deskFetch<AuthMemberDeleteResponse>(getDeleteAuthMemberUrl(actorId),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+
+export const getDeleteAuthMemberMutationKey = () => ['deleteAuthMember'] as const;
+
+export const getDeleteAuthMemberMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteAuthMember>>, TError,DeleteAuthMemberMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof deleteAuthMember>>, TError,DeleteAuthMemberMutationVariables, TContext> => {
+
+const mutationKey = getDeleteAuthMemberMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof deleteAuthMember>>, DeleteAuthMemberMutationVariables> = (props) => {
+          const {actorId} = props ?? {};
+
+          return  deleteAuthMember(actorId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DeleteAuthMemberMutationResult = NonNullable<Awaited<ReturnType<typeof deleteAuthMember>>>
+
+    export type DeleteAuthMemberMutationError = ErrorModel
+    export type DeleteAuthMemberMutationVariables = {actorId: string}
+
+    /** @summary Remove a project member while preserving the last admin (admin-only) */
+export const useDeleteAuthMember = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteAuthMember>>, TError,DeleteAuthMemberMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof deleteAuthMember>>,
+        TError,
+        DeleteAuthMemberMutationVariables,
+        TContext
+      > => {
+      return useMutation(getDeleteAuthMemberMutationOptions(options), queryClient);
+    }
+
+export const getListAuthTokensUrl = () => {
+
+
+
+
+  return `/api/auth/tokens`
+}
+
+/**
+ * @summary List scoped API token metadata owned by the current operator
+ */
+export const listAuthTokens = async ( options?: Parameters<typeof deskFetch>[1]): Promise<AuthTokensListResponse> => {
+
+  return deskFetch<AuthTokensListResponse>(getListAuthTokensUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListAuthTokensQueryKey = () => {
+    const queryKey = [
+    `/api/auth/tokens`
+    ] as const;
+    return queryKey;
+    }
+
+
+export const getListAuthTokensQueryOptions = <TData = Awaited<ReturnType<typeof listAuthTokens>>, TError = ErrorModel>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAuthTokens>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListAuthTokensQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listAuthTokens>>> = ({ signal }) => listAuthTokens({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listAuthTokens>>, TError, TData> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listAuthTokens>>, TError> }
+}
+
+export type ListAuthTokensQueryResult = NonNullable<Awaited<ReturnType<typeof listAuthTokens>>>
+export type ListAuthTokensQueryError = ErrorModel
+
+
+/** @summary List scoped API token metadata owned by the current operator */
+export function useListAuthTokens<TData = Awaited<ReturnType<typeof listAuthTokens>>, TError = ErrorModel>(
+  options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAuthTokens>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listAuthTokens>>,
+          TError,
+          Awaited<ReturnType<typeof listAuthTokens>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listAuthTokens>>, TError> }
+/** @summary List scoped API token metadata owned by the current operator */
+export function useListAuthTokens<TData = Awaited<ReturnType<typeof listAuthTokens>>, TError = ErrorModel>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAuthTokens>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listAuthTokens>>,
+          TError,
+          Awaited<ReturnType<typeof listAuthTokens>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listAuthTokens>>, TError> }
+/** @summary List scoped API token metadata owned by the current operator */
+export function useListAuthTokens<TData = Awaited<ReturnType<typeof listAuthTokens>>, TError = ErrorModel>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAuthTokens>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listAuthTokens>>, TError> }
+/** @summary List scoped API token metadata owned by the current operator */
+export function useListAuthTokens<TData = Awaited<ReturnType<typeof listAuthTokens>>, TError = ErrorModel>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listAuthTokens>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listAuthTokens>>, TError> } {
+
+  const queryOptions = getListAuthTokensQueryOptions(options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listAuthTokens>>, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getCreateAuthTokenUrl = () => {
+
+
+
+
+  return `/api/auth/tokens`
+}
+
+/**
+ * @summary Mint a scoped API token and return its plaintext value once
+ */
+export const createAuthToken = async (createTokenRequest?: CreateTokenRequest, options?: Parameters<typeof deskFetch>[1]): Promise<CreatedAPIToken> => {
+
+  return deskFetch<CreatedAPIToken>(getCreateAuthTokenUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(createTokenRequest)
+  }
+);}
+
+
+
+
+
+export const getCreateAuthTokenMutationKey = () => ['createAuthToken'] as const;
+
+export const getCreateAuthTokenMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createAuthToken>>, TError,CreateAuthTokenMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof createAuthToken>>, TError,CreateAuthTokenMutationVariables, TContext> => {
+
+const mutationKey = getCreateAuthTokenMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof createAuthToken>>, CreateAuthTokenMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  createAuthToken(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CreateAuthTokenMutationResult = NonNullable<Awaited<ReturnType<typeof createAuthToken>>>
+    export type CreateAuthTokenMutationBody = CreateTokenRequest | undefined
+    export type CreateAuthTokenMutationError = ErrorModel
+    export type CreateAuthTokenMutationVariables = {data?: CreateTokenRequest}
+
+    /** @summary Mint a scoped API token and return its plaintext value once */
+export const useCreateAuthToken = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createAuthToken>>, TError,CreateAuthTokenMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof createAuthToken>>,
+        TError,
+        CreateAuthTokenMutationVariables,
+        TContext
+      > => {
+      return useMutation(getCreateAuthTokenMutationOptions(options), queryClient);
+    }
+
+export const getRevokeAuthTokenUrl = (id: string,) => {
+
+
+
+
+  return `/api/auth/tokens/${id}`
+}
+
+/**
+ * @summary Revoke an API token owned by the current operator
+ */
+export const revokeAuthToken = async (id: string, options?: Parameters<typeof deskFetch>[1]): Promise<AuthTokenRevokeResponse> => {
+
+  return deskFetch<AuthTokenRevokeResponse>(getRevokeAuthTokenUrl(id),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+
+export const getRevokeAuthTokenMutationKey = () => ['revokeAuthToken'] as const;
+
+export const getRevokeAuthTokenMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof revokeAuthToken>>, TError,RevokeAuthTokenMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof revokeAuthToken>>, TError,RevokeAuthTokenMutationVariables, TContext> => {
+
+const mutationKey = getRevokeAuthTokenMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof revokeAuthToken>>, RevokeAuthTokenMutationVariables> = (props) => {
+          const {id} = props ?? {};
+
+          return  revokeAuthToken(id,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type RevokeAuthTokenMutationResult = NonNullable<Awaited<ReturnType<typeof revokeAuthToken>>>
+
+    export type RevokeAuthTokenMutationError = ErrorModel
+    export type RevokeAuthTokenMutationVariables = {id: string}
+
+    /** @summary Revoke an API token owned by the current operator */
+export const useRevokeAuthToken = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof revokeAuthToken>>, TError,RevokeAuthTokenMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof revokeAuthToken>>,
+        TError,
+        RevokeAuthTokenMutationVariables,
+        TContext
+      > => {
+      return useMutation(getRevokeAuthTokenMutationOptions(options), queryClient);
+    }
 
 export const getPostBlobUrl = () => {
 
@@ -4038,6 +5768,115 @@ export const usePostCoordinatorDispatchStop = <TError = ErrorModel,
       return useMutation(getPostCoordinatorDispatchStopMutationOptions(options), queryClient);
     }
 
+export const getListCoordinatorFrictionUrl = (params?: ListCoordinatorFrictionParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/coordinator/friction?${stringifiedParams}` : `/api/coordinator/friction`
+}
+
+/**
+ * @summary List friction reports with corroboration telemetry (operator-only)
+ */
+export const listCoordinatorFriction = async (params?: ListCoordinatorFrictionParams, options?: Parameters<typeof deskFetch>[1]): Promise<OperatorFrictionListResponse> => {
+
+  return deskFetch<OperatorFrictionListResponse>(getListCoordinatorFrictionUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListCoordinatorFrictionQueryKey = (params?: ListCoordinatorFrictionParams,) => {
+    const queryKey = [
+    `/api/coordinator/friction`, ...(params ? [params] : [])
+    ] as const;
+    return queryKey;
+    }
+
+
+export const getListCoordinatorFrictionQueryOptions = <TData = Awaited<ReturnType<typeof listCoordinatorFriction>>, TError = ErrorModel>(params?: ListCoordinatorFrictionParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listCoordinatorFriction>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListCoordinatorFrictionQueryKey(params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listCoordinatorFriction>>> = ({ signal }) => listCoordinatorFriction(params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listCoordinatorFriction>>, TError, TData> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listCoordinatorFriction>>, TError> }
+}
+
+export type ListCoordinatorFrictionQueryResult = NonNullable<Awaited<ReturnType<typeof listCoordinatorFriction>>>
+export type ListCoordinatorFrictionQueryError = ErrorModel
+
+
+/** @summary List friction reports with corroboration telemetry (operator-only) */
+export function useListCoordinatorFriction<TData = Awaited<ReturnType<typeof listCoordinatorFriction>>, TError = ErrorModel>(
+ params: undefined |  ListCoordinatorFrictionParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listCoordinatorFriction>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listCoordinatorFriction>>,
+          TError,
+          Awaited<ReturnType<typeof listCoordinatorFriction>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listCoordinatorFriction>>, TError> }
+/** @summary List friction reports with corroboration telemetry (operator-only) */
+export function useListCoordinatorFriction<TData = Awaited<ReturnType<typeof listCoordinatorFriction>>, TError = ErrorModel>(
+ params?: ListCoordinatorFrictionParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listCoordinatorFriction>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listCoordinatorFriction>>,
+          TError,
+          Awaited<ReturnType<typeof listCoordinatorFriction>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listCoordinatorFriction>>, TError> }
+/** @summary List friction reports with corroboration telemetry (operator-only) */
+export function useListCoordinatorFriction<TData = Awaited<ReturnType<typeof listCoordinatorFriction>>, TError = ErrorModel>(
+ params?: ListCoordinatorFrictionParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listCoordinatorFriction>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listCoordinatorFriction>>, TError> }
+/** @summary List friction reports with corroboration telemetry (operator-only) */
+export function useListCoordinatorFriction<TData = Awaited<ReturnType<typeof listCoordinatorFriction>>, TError = ErrorModel>(
+ params?: ListCoordinatorFrictionParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listCoordinatorFriction>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listCoordinatorFriction>>, TError> } {
+
+  const queryOptions = getListCoordinatorFrictionQueryOptions(params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listCoordinatorFriction>>, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
 export const getGetCoordinatorIntakeUrl = (params?: GetCoordinatorIntakeParams,) => {
   const normalizedParams = new URLSearchParams();
 
@@ -5741,6 +7580,115 @@ export function useGetGitDiff<TData = Awaited<ReturnType<typeof getGitDiff>>, TE
 
 
 
+export const getGetGitFilePreviewUrl = (params?: GetGitFilePreviewParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/git/file?${stringifiedParams}` : `/api/git/file`
+}
+
+/**
+ * @summary Read a redacted UTF-8 file blob directly from a pinned Git commit tree
+ */
+export const getGitFilePreview = async (params?: GetGitFilePreviewParams, options?: Parameters<typeof deskFetch>[1]): Promise<GitFilePreview> => {
+
+  return deskFetch<GitFilePreview>(getGetGitFilePreviewUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetGitFilePreviewQueryKey = (params?: GetGitFilePreviewParams,) => {
+    const queryKey = [
+    `/api/git/file`, ...(params ? [params] : [])
+    ] as const;
+    return queryKey;
+    }
+
+
+export const getGetGitFilePreviewQueryOptions = <TData = Awaited<ReturnType<typeof getGitFilePreview>>, TError = ErrorModel>(params?: GetGitFilePreviewParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getGitFilePreview>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetGitFilePreviewQueryKey(params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getGitFilePreview>>> = ({ signal }) => getGitFilePreview(params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getGitFilePreview>>, TError, TData> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getGitFilePreview>>, TError> }
+}
+
+export type GetGitFilePreviewQueryResult = NonNullable<Awaited<ReturnType<typeof getGitFilePreview>>>
+export type GetGitFilePreviewQueryError = ErrorModel
+
+
+/** @summary Read a redacted UTF-8 file blob directly from a pinned Git commit tree */
+export function useGetGitFilePreview<TData = Awaited<ReturnType<typeof getGitFilePreview>>, TError = ErrorModel>(
+ params: undefined |  GetGitFilePreviewParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getGitFilePreview>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getGitFilePreview>>,
+          TError,
+          Awaited<ReturnType<typeof getGitFilePreview>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getGitFilePreview>>, TError> }
+/** @summary Read a redacted UTF-8 file blob directly from a pinned Git commit tree */
+export function useGetGitFilePreview<TData = Awaited<ReturnType<typeof getGitFilePreview>>, TError = ErrorModel>(
+ params?: GetGitFilePreviewParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getGitFilePreview>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getGitFilePreview>>,
+          TError,
+          Awaited<ReturnType<typeof getGitFilePreview>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getGitFilePreview>>, TError> }
+/** @summary Read a redacted UTF-8 file blob directly from a pinned Git commit tree */
+export function useGetGitFilePreview<TData = Awaited<ReturnType<typeof getGitFilePreview>>, TError = ErrorModel>(
+ params?: GetGitFilePreviewParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getGitFilePreview>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getGitFilePreview>>, TError> }
+/** @summary Read a redacted UTF-8 file blob directly from a pinned Git commit tree */
+export function useGetGitFilePreview<TData = Awaited<ReturnType<typeof getGitFilePreview>>, TError = ErrorModel>(
+ params?: GetGitFilePreviewParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getGitFilePreview>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getGitFilePreview>>, TError> } {
+
+  const queryOptions = getGetGitFilePreviewQueryOptions(params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getGitFilePreview>>, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
 export const getPostGitMergeUrl = () => {
 
 
@@ -6049,6 +7997,108 @@ export function useGetGitStatus<TData = Awaited<ReturnType<typeof getGitStatus>>
   const queryOptions = getGetGitStatusQueryOptions(sha,options)
 
   const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getGitStatus>>, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getGetHttpRegistryUrl = () => {
+
+
+
+
+  return `/api/graph/http`
+}
+
+/**
+ * @summary Build and read the repository HTTP route catalog
+ */
+export const getHttpRegistry = async ( options?: Parameters<typeof deskFetch>[1]): Promise<HTTPRegistry> => {
+
+  return deskFetch<HTTPRegistry>(getGetHttpRegistryUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetHttpRegistryQueryKey = () => {
+    const queryKey = [
+    `/api/graph/http`
+    ] as const;
+    return queryKey;
+    }
+
+
+export const getGetHttpRegistryQueryOptions = <TData = Awaited<ReturnType<typeof getHttpRegistry>>, TError = ErrorModel>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getHttpRegistry>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetHttpRegistryQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getHttpRegistry>>> = ({ signal }) => getHttpRegistry({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getHttpRegistry>>, TError, TData> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getHttpRegistry>>, TError> }
+}
+
+export type GetHttpRegistryQueryResult = NonNullable<Awaited<ReturnType<typeof getHttpRegistry>>>
+export type GetHttpRegistryQueryError = ErrorModel
+
+
+/** @summary Build and read the repository HTTP route catalog */
+export function useGetHttpRegistry<TData = Awaited<ReturnType<typeof getHttpRegistry>>, TError = ErrorModel>(
+  options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getHttpRegistry>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getHttpRegistry>>,
+          TError,
+          Awaited<ReturnType<typeof getHttpRegistry>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getHttpRegistry>>, TError> }
+/** @summary Build and read the repository HTTP route catalog */
+export function useGetHttpRegistry<TData = Awaited<ReturnType<typeof getHttpRegistry>>, TError = ErrorModel>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getHttpRegistry>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getHttpRegistry>>,
+          TError,
+          Awaited<ReturnType<typeof getHttpRegistry>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getHttpRegistry>>, TError> }
+/** @summary Build and read the repository HTTP route catalog */
+export function useGetHttpRegistry<TData = Awaited<ReturnType<typeof getHttpRegistry>>, TError = ErrorModel>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getHttpRegistry>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getHttpRegistry>>, TError> }
+/** @summary Build and read the repository HTTP route catalog */
+export function useGetHttpRegistry<TData = Awaited<ReturnType<typeof getHttpRegistry>>, TError = ErrorModel>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getHttpRegistry>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getHttpRegistry>>, TError> } {
+
+  const queryOptions = getGetHttpRegistryQueryOptions(options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getHttpRegistry>>, TError> };
 
   return withQueryKey(query, queryOptions.queryKey);
 }
@@ -7635,6 +9685,1086 @@ export const useParsePlanDraft = <TError = ErrorModel,
       return useMutation(getParsePlanDraftMutationOptions(options), queryClient);
     }
 
+export const getListPluginsUrl = () => {
+
+
+
+
+  return `/api/plugins`
+}
+
+/**
+ * @summary List discovered plugins with status, config, and secret status (operator-only)
+ */
+export const listPlugins = async ( options?: Parameters<typeof deskFetch>[1]): Promise<PluginListResponse> => {
+
+  return deskFetch<PluginListResponse>(getListPluginsUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListPluginsQueryKey = () => {
+    const queryKey = [
+    `/api/plugins`
+    ] as const;
+    return queryKey;
+    }
+
+
+export const getListPluginsQueryOptions = <TData = Awaited<ReturnType<typeof listPlugins>>, TError = ErrorModel>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listPlugins>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListPluginsQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listPlugins>>> = ({ signal }) => listPlugins({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listPlugins>>, TError, TData> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listPlugins>>, TError> }
+}
+
+export type ListPluginsQueryResult = NonNullable<Awaited<ReturnType<typeof listPlugins>>>
+export type ListPluginsQueryError = ErrorModel
+
+
+/** @summary List discovered plugins with status, config, and secret status (operator-only) */
+export function useListPlugins<TData = Awaited<ReturnType<typeof listPlugins>>, TError = ErrorModel>(
+  options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listPlugins>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listPlugins>>,
+          TError,
+          Awaited<ReturnType<typeof listPlugins>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listPlugins>>, TError> }
+/** @summary List discovered plugins with status, config, and secret status (operator-only) */
+export function useListPlugins<TData = Awaited<ReturnType<typeof listPlugins>>, TError = ErrorModel>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listPlugins>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listPlugins>>,
+          TError,
+          Awaited<ReturnType<typeof listPlugins>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listPlugins>>, TError> }
+/** @summary List discovered plugins with status, config, and secret status (operator-only) */
+export function useListPlugins<TData = Awaited<ReturnType<typeof listPlugins>>, TError = ErrorModel>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listPlugins>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listPlugins>>, TError> }
+/** @summary List discovered plugins with status, config, and secret status (operator-only) */
+export function useListPlugins<TData = Awaited<ReturnType<typeof listPlugins>>, TError = ErrorModel>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listPlugins>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listPlugins>>, TError> } {
+
+  const queryOptions = getListPluginsQueryOptions(options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listPlugins>>, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getGetPluginUrl = (id: string,) => {
+
+
+
+
+  return `/api/plugins/${id}`
+}
+
+/**
+ * @summary Read a single plugin's status, config schema, and secret metadata (operator-only)
+ */
+export const getPlugin = async (id: string, options?: Parameters<typeof deskFetch>[1]): Promise<PluginInfo> => {
+
+  return deskFetch<PluginInfo>(getGetPluginUrl(id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetPluginQueryKey = (id: string,) => {
+    const queryKey = [
+    `/api/plugins/${id}`
+    ] as const;
+    return queryKey;
+    }
+
+
+export const getGetPluginQueryOptions = <TData = Awaited<ReturnType<typeof getPlugin>>, TError = ErrorModel>(id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getPlugin>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetPluginQueryKey(id);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getPlugin>>> = ({ signal }) => getPlugin(id, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: id !== null && id !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getPlugin>>, TError, TData> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getPlugin>>, TError> }
+}
+
+export type GetPluginQueryResult = NonNullable<Awaited<ReturnType<typeof getPlugin>>>
+export type GetPluginQueryError = ErrorModel
+
+
+/** @summary Read a single plugin's status, config schema, and secret metadata (operator-only) */
+export function useGetPlugin<TData = Awaited<ReturnType<typeof getPlugin>>, TError = ErrorModel>(
+ id: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getPlugin>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getPlugin>>,
+          TError,
+          Awaited<ReturnType<typeof getPlugin>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getPlugin>>, TError> }
+/** @summary Read a single plugin's status, config schema, and secret metadata (operator-only) */
+export function useGetPlugin<TData = Awaited<ReturnType<typeof getPlugin>>, TError = ErrorModel>(
+ id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getPlugin>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getPlugin>>,
+          TError,
+          Awaited<ReturnType<typeof getPlugin>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getPlugin>>, TError> }
+/** @summary Read a single plugin's status, config schema, and secret metadata (operator-only) */
+export function useGetPlugin<TData = Awaited<ReturnType<typeof getPlugin>>, TError = ErrorModel>(
+ id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getPlugin>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getPlugin>>, TError> }
+/** @summary Read a single plugin's status, config schema, and secret metadata (operator-only) */
+export function useGetPlugin<TData = Awaited<ReturnType<typeof getPlugin>>, TError = ErrorModel>(
+ id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getPlugin>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getPlugin>>, TError> } {
+
+  const queryOptions = getGetPluginQueryOptions(id,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getPlugin>>, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getPatchPluginConfigUrl = (id: string,) => {
+
+
+
+
+  return `/api/plugins/${id}/config`
+}
+
+/**
+ * @summary Patch non-secret plugin configuration fields (operator-only)
+ */
+export const patchPluginConfig = async (id: string,
+    patchPluginConfigBody?: PatchPluginConfigBody, options?: Parameters<typeof deskFetch>[1]): Promise<PluginInfo> => {
+
+  return deskFetch<PluginInfo>(getPatchPluginConfigUrl(id),
+  {
+    ...options,
+    method: 'PATCH',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(patchPluginConfigBody)
+  }
+);}
+
+
+
+
+
+export const getPatchPluginConfigMutationKey = () => ['patchPluginConfig'] as const;
+
+export const getPatchPluginConfigMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof patchPluginConfig>>, TError,PatchPluginConfigMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof patchPluginConfig>>, TError,PatchPluginConfigMutationVariables, TContext> => {
+
+const mutationKey = getPatchPluginConfigMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof patchPluginConfig>>, PatchPluginConfigMutationVariables> = (props) => {
+          const {id,data} = props ?? {};
+
+          return  patchPluginConfig(id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type PatchPluginConfigMutationResult = NonNullable<Awaited<ReturnType<typeof patchPluginConfig>>>
+    export type PatchPluginConfigMutationBody = PatchPluginConfigBody | undefined
+    export type PatchPluginConfigMutationError = ErrorModel
+    export type PatchPluginConfigMutationVariables = {id: string;data?: PatchPluginConfigBody}
+
+    /** @summary Patch non-secret plugin configuration fields (operator-only) */
+export const usePatchPluginConfig = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof patchPluginConfig>>, TError,PatchPluginConfigMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof patchPluginConfig>>,
+        TError,
+        PatchPluginConfigMutationVariables,
+        TContext
+      > => {
+      return useMutation(getPatchPluginConfigMutationOptions(options), queryClient);
+    }
+
+export const getDisablePluginUrl = (id: string,) => {
+
+
+
+
+  return `/api/plugins/${id}/disable`
+}
+
+/**
+ * @summary Disable a plugin (operator-only)
+ */
+export const disablePlugin = async (id: string, options?: Parameters<typeof deskFetch>[1]): Promise<PluginInfo> => {
+
+  return deskFetch<PluginInfo>(getDisablePluginUrl(id),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getDisablePluginMutationKey = () => ['disablePlugin'] as const;
+
+export const getDisablePluginMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof disablePlugin>>, TError,DisablePluginMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof disablePlugin>>, TError,DisablePluginMutationVariables, TContext> => {
+
+const mutationKey = getDisablePluginMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof disablePlugin>>, DisablePluginMutationVariables> = (props) => {
+          const {id} = props ?? {};
+
+          return  disablePlugin(id,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DisablePluginMutationResult = NonNullable<Awaited<ReturnType<typeof disablePlugin>>>
+
+    export type DisablePluginMutationError = ErrorModel
+    export type DisablePluginMutationVariables = {id: string}
+
+    /** @summary Disable a plugin (operator-only) */
+export const useDisablePlugin = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof disablePlugin>>, TError,DisablePluginMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof disablePlugin>>,
+        TError,
+        DisablePluginMutationVariables,
+        TContext
+      > => {
+      return useMutation(getDisablePluginMutationOptions(options), queryClient);
+    }
+
+export const getEnablePluginUrl = (id: string,) => {
+
+
+
+
+  return `/api/plugins/${id}/enable`
+}
+
+/**
+ * @summary Enable a trusted plugin (operator-only)
+ */
+export const enablePlugin = async (id: string, options?: Parameters<typeof deskFetch>[1]): Promise<PluginInfo> => {
+
+  return deskFetch<PluginInfo>(getEnablePluginUrl(id),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getEnablePluginMutationKey = () => ['enablePlugin'] as const;
+
+export const getEnablePluginMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof enablePlugin>>, TError,EnablePluginMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof enablePlugin>>, TError,EnablePluginMutationVariables, TContext> => {
+
+const mutationKey = getEnablePluginMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof enablePlugin>>, EnablePluginMutationVariables> = (props) => {
+          const {id} = props ?? {};
+
+          return  enablePlugin(id,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type EnablePluginMutationResult = NonNullable<Awaited<ReturnType<typeof enablePlugin>>>
+
+    export type EnablePluginMutationError = ErrorModel
+    export type EnablePluginMutationVariables = {id: string}
+
+    /** @summary Enable a trusted plugin (operator-only) */
+export const useEnablePlugin = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof enablePlugin>>, TError,EnablePluginMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof enablePlugin>>,
+        TError,
+        EnablePluginMutationVariables,
+        TContext
+      > => {
+      return useMutation(getEnablePluginMutationOptions(options), queryClient);
+    }
+
+export const getDeletePluginSecretUrl = (id: string,
+    key: string,) => {
+
+
+
+
+  return `/api/plugins/${id}/secrets/${key}`
+}
+
+/**
+ * @summary Delete a stored plugin secret (operator-only)
+ */
+export const deletePluginSecret = async (id: string,
+    key: string, options?: Parameters<typeof deskFetch>[1]): Promise<PluginSecretStatusResponse> => {
+
+  return deskFetch<PluginSecretStatusResponse>(getDeletePluginSecretUrl(id,key),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+
+export const getDeletePluginSecretMutationKey = () => ['deletePluginSecret'] as const;
+
+export const getDeletePluginSecretMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deletePluginSecret>>, TError,DeletePluginSecretMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof deletePluginSecret>>, TError,DeletePluginSecretMutationVariables, TContext> => {
+
+const mutationKey = getDeletePluginSecretMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof deletePluginSecret>>, DeletePluginSecretMutationVariables> = (props) => {
+          const {id,key} = props ?? {};
+
+          return  deletePluginSecret(id,key,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DeletePluginSecretMutationResult = NonNullable<Awaited<ReturnType<typeof deletePluginSecret>>>
+
+    export type DeletePluginSecretMutationError = ErrorModel
+    export type DeletePluginSecretMutationVariables = {id: string;key: string}
+
+    /** @summary Delete a stored plugin secret (operator-only) */
+export const useDeletePluginSecret = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deletePluginSecret>>, TError,DeletePluginSecretMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof deletePluginSecret>>,
+        TError,
+        DeletePluginSecretMutationVariables,
+        TContext
+      > => {
+      return useMutation(getDeletePluginSecretMutationOptions(options), queryClient);
+    }
+
+export const getPutPluginSecretUrl = (id: string,
+    key: string,) => {
+
+
+
+
+  return `/api/plugins/${id}/secrets/${key}`
+}
+
+/**
+ * @summary Encrypt and store a plugin secret declared in manifest (operator-only)
+ */
+export const putPluginSecret = async (id: string,
+    key: string,
+    pluginSecretPutRequest?: PluginSecretPutRequest, options?: Parameters<typeof deskFetch>[1]): Promise<PluginSecretStatusResponse> => {
+
+  return deskFetch<PluginSecretStatusResponse>(getPutPluginSecretUrl(id,key),
+  {
+    ...options,
+    method: 'PUT',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(pluginSecretPutRequest)
+  }
+);}
+
+
+
+
+
+export const getPutPluginSecretMutationKey = () => ['putPluginSecret'] as const;
+
+export const getPutPluginSecretMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof putPluginSecret>>, TError,PutPluginSecretMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof putPluginSecret>>, TError,PutPluginSecretMutationVariables, TContext> => {
+
+const mutationKey = getPutPluginSecretMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof putPluginSecret>>, PutPluginSecretMutationVariables> = (props) => {
+          const {id,key,data} = props ?? {};
+
+          return  putPluginSecret(id,key,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type PutPluginSecretMutationResult = NonNullable<Awaited<ReturnType<typeof putPluginSecret>>>
+    export type PutPluginSecretMutationBody = PluginSecretPutRequest | undefined
+    export type PutPluginSecretMutationError = ErrorModel
+    export type PutPluginSecretMutationVariables = {id: string;key: string;data?: PluginSecretPutRequest}
+
+    /** @summary Encrypt and store a plugin secret declared in manifest (operator-only) */
+export const usePutPluginSecret = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof putPluginSecret>>, TError,PutPluginSecretMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof putPluginSecret>>,
+        TError,
+        PutPluginSecretMutationVariables,
+        TContext
+      > => {
+      return useMutation(getPutPluginSecretMutationOptions(options), queryClient);
+    }
+
+export const getListPluginSourcesUrl = (id: string,
+    params?: ListPluginSourcesParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/plugins/${id}/sources?${stringifiedParams}` : `/api/plugins/${id}/sources`
+}
+
+/**
+ * @summary List external source items exposed by a plugin
+ */
+export const listPluginSources = async (id: string,
+    params?: ListPluginSourcesParams, options?: Parameters<typeof deskFetch>[1]): Promise<SourceListOutcome> => {
+
+  return deskFetch<SourceListOutcome>(getListPluginSourcesUrl(id,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListPluginSourcesQueryKey = (id: string,
+    params?: ListPluginSourcesParams,) => {
+    const queryKey = [
+    `/api/plugins/${id}/sources`, ...(params ? [params] : [])
+    ] as const;
+    return queryKey;
+    }
+
+
+export const getListPluginSourcesQueryOptions = <TData = Awaited<ReturnType<typeof listPluginSources>>, TError = ErrorModel>(id: string,
+    params?: ListPluginSourcesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listPluginSources>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListPluginSourcesQueryKey(id,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listPluginSources>>> = ({ signal }) => listPluginSources(id,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: id !== null && id !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listPluginSources>>, TError, TData> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listPluginSources>>, TError> }
+}
+
+export type ListPluginSourcesQueryResult = NonNullable<Awaited<ReturnType<typeof listPluginSources>>>
+export type ListPluginSourcesQueryError = ErrorModel
+
+
+/** @summary List external source items exposed by a plugin */
+export function useListPluginSources<TData = Awaited<ReturnType<typeof listPluginSources>>, TError = ErrorModel>(
+ id: string,
+    params: undefined |  ListPluginSourcesParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listPluginSources>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listPluginSources>>,
+          TError,
+          Awaited<ReturnType<typeof listPluginSources>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listPluginSources>>, TError> }
+/** @summary List external source items exposed by a plugin */
+export function useListPluginSources<TData = Awaited<ReturnType<typeof listPluginSources>>, TError = ErrorModel>(
+ id: string,
+    params?: ListPluginSourcesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listPluginSources>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listPluginSources>>,
+          TError,
+          Awaited<ReturnType<typeof listPluginSources>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listPluginSources>>, TError> }
+/** @summary List external source items exposed by a plugin */
+export function useListPluginSources<TData = Awaited<ReturnType<typeof listPluginSources>>, TError = ErrorModel>(
+ id: string,
+    params?: ListPluginSourcesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listPluginSources>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listPluginSources>>, TError> }
+/** @summary List external source items exposed by a plugin */
+export function useListPluginSources<TData = Awaited<ReturnType<typeof listPluginSources>>, TError = ErrorModel>(
+ id: string,
+    params?: ListPluginSourcesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listPluginSources>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listPluginSources>>, TError> } {
+
+  const queryOptions = getListPluginSourcesQueryOptions(id,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listPluginSources>>, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getFetchPluginSourceUrl = (id: string,) => {
+
+
+
+
+  return `/api/plugins/${id}/sources/fetch`
+}
+
+/**
+ * @summary Fetch an external source item through the IFC-enforced ToolsBridge
+ */
+export const fetchPluginSource = async (id: string,
+    sourceFetchHTTPRequest?: SourceFetchHTTPRequest, options?: Parameters<typeof deskFetch>[1]): Promise<SourceFetchOutcome> => {
+
+  return deskFetch<SourceFetchOutcome>(getFetchPluginSourceUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(sourceFetchHTTPRequest)
+  }
+);}
+
+
+
+
+
+export const getFetchPluginSourceMutationKey = () => ['fetchPluginSource'] as const;
+
+export const getFetchPluginSourceMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof fetchPluginSource>>, TError,FetchPluginSourceMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof fetchPluginSource>>, TError,FetchPluginSourceMutationVariables, TContext> => {
+
+const mutationKey = getFetchPluginSourceMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof fetchPluginSource>>, FetchPluginSourceMutationVariables> = (props) => {
+          const {id,data} = props ?? {};
+
+          return  fetchPluginSource(id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type FetchPluginSourceMutationResult = NonNullable<Awaited<ReturnType<typeof fetchPluginSource>>>
+    export type FetchPluginSourceMutationBody = SourceFetchHTTPRequest | undefined
+    export type FetchPluginSourceMutationError = ErrorModel
+    export type FetchPluginSourceMutationVariables = {id: string;data?: SourceFetchHTTPRequest}
+
+    /** @summary Fetch an external source item through the IFC-enforced ToolsBridge */
+export const useFetchPluginSource = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof fetchPluginSource>>, TError,FetchPluginSourceMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof fetchPluginSource>>,
+        TError,
+        FetchPluginSourceMutationVariables,
+        TContext
+      > => {
+      return useMutation(getFetchPluginSourceMutationOptions(options), queryClient);
+    }
+
+export const getTestPluginUrl = (id: string,) => {
+
+
+
+
+  return `/api/plugins/${id}/test`
+}
+
+/**
+ * @summary Run a health check against a plugin (operator-only)
+ */
+export const testPlugin = async (id: string, options?: Parameters<typeof deskFetch>[1]): Promise<PluginHealthTestResponse> => {
+
+  return deskFetch<PluginHealthTestResponse>(getTestPluginUrl(id),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getTestPluginMutationKey = () => ['testPlugin'] as const;
+
+export const getTestPluginMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof testPlugin>>, TError,TestPluginMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof testPlugin>>, TError,TestPluginMutationVariables, TContext> => {
+
+const mutationKey = getTestPluginMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof testPlugin>>, TestPluginMutationVariables> = (props) => {
+          const {id} = props ?? {};
+
+          return  testPlugin(id,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type TestPluginMutationResult = NonNullable<Awaited<ReturnType<typeof testPlugin>>>
+
+    export type TestPluginMutationError = ErrorModel
+    export type TestPluginMutationVariables = {id: string}
+
+    /** @summary Run a health check against a plugin (operator-only) */
+export const useTestPlugin = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof testPlugin>>, TError,TestPluginMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof testPlugin>>,
+        TError,
+        TestPluginMutationVariables,
+        TContext
+      > => {
+      return useMutation(getTestPluginMutationOptions(options), queryClient);
+    }
+
+export const getListPluginToolsUrl = (id: string,) => {
+
+
+
+
+  return `/api/plugins/${id}/tools`
+}
+
+/**
+ * @summary List tools exported by a plugin with IFC labels
+ */
+export const listPluginTools = async (id: string, options?: Parameters<typeof deskFetch>[1]): Promise<PluginToolsListResponse> => {
+
+  return deskFetch<PluginToolsListResponse>(getListPluginToolsUrl(id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListPluginToolsQueryKey = (id: string,) => {
+    const queryKey = [
+    `/api/plugins/${id}/tools`
+    ] as const;
+    return queryKey;
+    }
+
+
+export const getListPluginToolsQueryOptions = <TData = Awaited<ReturnType<typeof listPluginTools>>, TError = ErrorModel>(id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listPluginTools>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListPluginToolsQueryKey(id);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listPluginTools>>> = ({ signal }) => listPluginTools(id, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: id !== null && id !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listPluginTools>>, TError, TData> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listPluginTools>>, TError> }
+}
+
+export type ListPluginToolsQueryResult = NonNullable<Awaited<ReturnType<typeof listPluginTools>>>
+export type ListPluginToolsQueryError = ErrorModel
+
+
+/** @summary List tools exported by a plugin with IFC labels */
+export function useListPluginTools<TData = Awaited<ReturnType<typeof listPluginTools>>, TError = ErrorModel>(
+ id: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listPluginTools>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listPluginTools>>,
+          TError,
+          Awaited<ReturnType<typeof listPluginTools>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listPluginTools>>, TError> }
+/** @summary List tools exported by a plugin with IFC labels */
+export function useListPluginTools<TData = Awaited<ReturnType<typeof listPluginTools>>, TError = ErrorModel>(
+ id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listPluginTools>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listPluginTools>>,
+          TError,
+          Awaited<ReturnType<typeof listPluginTools>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listPluginTools>>, TError> }
+/** @summary List tools exported by a plugin with IFC labels */
+export function useListPluginTools<TData = Awaited<ReturnType<typeof listPluginTools>>, TError = ErrorModel>(
+ id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listPluginTools>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listPluginTools>>, TError> }
+/** @summary List tools exported by a plugin with IFC labels */
+export function useListPluginTools<TData = Awaited<ReturnType<typeof listPluginTools>>, TError = ErrorModel>(
+ id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listPluginTools>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listPluginTools>>, TError> } {
+
+  const queryOptions = getListPluginToolsQueryOptions(id,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listPluginTools>>, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getCallPluginToolUrl = (id: string,) => {
+
+
+
+
+  return `/api/plugins/${id}/tools/call`
+}
+
+/**
+ * @summary Invoke a plugin tool through the IFC-enforced ToolsBridge
+ */
+export const callPluginTool = async (id: string,
+    toolCallHTTPRequest?: ToolCallHTTPRequest, options?: Parameters<typeof deskFetch>[1]): Promise<ToolCallOutcome> => {
+
+  return deskFetch<ToolCallOutcome>(getCallPluginToolUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(toolCallHTTPRequest)
+  }
+);}
+
+
+
+
+
+export const getCallPluginToolMutationKey = () => ['callPluginTool'] as const;
+
+export const getCallPluginToolMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof callPluginTool>>, TError,CallPluginToolMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof callPluginTool>>, TError,CallPluginToolMutationVariables, TContext> => {
+
+const mutationKey = getCallPluginToolMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof callPluginTool>>, CallPluginToolMutationVariables> = (props) => {
+          const {id,data} = props ?? {};
+
+          return  callPluginTool(id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CallPluginToolMutationResult = NonNullable<Awaited<ReturnType<typeof callPluginTool>>>
+    export type CallPluginToolMutationBody = ToolCallHTTPRequest | undefined
+    export type CallPluginToolMutationError = ErrorModel
+    export type CallPluginToolMutationVariables = {id: string;data?: ToolCallHTTPRequest}
+
+    /** @summary Invoke a plugin tool through the IFC-enforced ToolsBridge */
+export const useCallPluginTool = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof callPluginTool>>, TError,CallPluginToolMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof callPluginTool>>,
+        TError,
+        CallPluginToolMutationVariables,
+        TContext
+      > => {
+      return useMutation(getCallPluginToolMutationOptions(options), queryClient);
+    }
+
+export const getTrustPluginUrl = (id: string,) => {
+
+
+
+
+  return `/api/plugins/${id}/trust`
+}
+
+/**
+ * @summary Pin and trust a plugin binary, config schema, and permissions (operator-only)
+ */
+export const trustPlugin = async (id: string,
+    pluginTrustRequest?: PluginTrustRequest, options?: Parameters<typeof deskFetch>[1]): Promise<PluginInfo> => {
+
+  return deskFetch<PluginInfo>(getTrustPluginUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(pluginTrustRequest)
+  }
+);}
+
+
+
+
+
+export const getTrustPluginMutationKey = () => ['trustPlugin'] as const;
+
+export const getTrustPluginMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof trustPlugin>>, TError,TrustPluginMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof trustPlugin>>, TError,TrustPluginMutationVariables, TContext> => {
+
+const mutationKey = getTrustPluginMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof trustPlugin>>, TrustPluginMutationVariables> = (props) => {
+          const {id,data} = props ?? {};
+
+          return  trustPlugin(id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type TrustPluginMutationResult = NonNullable<Awaited<ReturnType<typeof trustPlugin>>>
+    export type TrustPluginMutationBody = PluginTrustRequest | undefined
+    export type TrustPluginMutationError = ErrorModel
+    export type TrustPluginMutationVariables = {id: string;data?: PluginTrustRequest}
+
+    /** @summary Pin and trust a plugin binary, config schema, and permissions (operator-only) */
+export const useTrustPlugin = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof trustPlugin>>, TError,TrustPluginMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof trustPlugin>>,
+        TError,
+        TrustPluginMutationVariables,
+        TContext
+      > => {
+      return useMutation(getTrustPluginMutationOptions(options), queryClient);
+    }
+
 export const getGetPrPreviewUrl = (params?: GetPrPreviewParams,) => {
   const normalizedParams = new URLSearchParams();
 
@@ -8315,6 +11445,981 @@ export const usePostProjectBranch = <TError = ErrorModel,
       return useMutation(getPostProjectBranchMutationOptions(options), queryClient);
     }
 
+export const getIngestRagDocsUrl = () => {
+
+
+
+
+  return `/api/rag/ingest/docs`
+}
+
+/**
+ * @summary Crawl and index an external documentation URL into a managed RAG source
+ */
+export const ingestRagDocs = async (ragDocsIngestRequest?: RagDocsIngestRequest, options?: Parameters<typeof deskFetch>[1]): Promise<RAGIngestResponse> => {
+
+  return deskFetch<RAGIngestResponse>(getIngestRagDocsUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(ragDocsIngestRequest)
+  }
+);}
+
+
+
+
+
+export const getIngestRagDocsMutationKey = () => ['ingestRagDocs'] as const;
+
+export const getIngestRagDocsMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof ingestRagDocs>>, TError,IngestRagDocsMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof ingestRagDocs>>, TError,IngestRagDocsMutationVariables, TContext> => {
+
+const mutationKey = getIngestRagDocsMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof ingestRagDocs>>, IngestRagDocsMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  ingestRagDocs(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type IngestRagDocsMutationResult = NonNullable<Awaited<ReturnType<typeof ingestRagDocs>>>
+    export type IngestRagDocsMutationBody = RagDocsIngestRequest | undefined
+    export type IngestRagDocsMutationError = ErrorModel
+    export type IngestRagDocsMutationVariables = {data?: RagDocsIngestRequest}
+
+    /** @summary Crawl and index an external documentation URL into a managed RAG source */
+export const useIngestRagDocs = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof ingestRagDocs>>, TError,IngestRagDocsMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof ingestRagDocs>>,
+        TError,
+        IngestRagDocsMutationVariables,
+        TContext
+      > => {
+      return useMutation(getIngestRagDocsMutationOptions(options), queryClient);
+    }
+
+export const getSyncRagDocsByKeyUrl = (key: string,) => {
+
+
+
+
+  return `/api/rag/ingest/docs/${key}/sync`
+}
+
+/**
+ * @summary Re-crawl and reindex an existing managed documentation RAG source
+ */
+export const syncRagDocsByKey = async (key: string, options?: Parameters<typeof deskFetch>[1]): Promise<RAGIngestResponse> => {
+
+  return deskFetch<RAGIngestResponse>(getSyncRagDocsByKeyUrl(key),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getSyncRagDocsByKeyMutationKey = () => ['syncRagDocsByKey'] as const;
+
+export const getSyncRagDocsByKeyMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof syncRagDocsByKey>>, TError,SyncRagDocsByKeyMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof syncRagDocsByKey>>, TError,SyncRagDocsByKeyMutationVariables, TContext> => {
+
+const mutationKey = getSyncRagDocsByKeyMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof syncRagDocsByKey>>, SyncRagDocsByKeyMutationVariables> = (props) => {
+          const {key} = props ?? {};
+
+          return  syncRagDocsByKey(key,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SyncRagDocsByKeyMutationResult = NonNullable<Awaited<ReturnType<typeof syncRagDocsByKey>>>
+
+    export type SyncRagDocsByKeyMutationError = ErrorModel
+    export type SyncRagDocsByKeyMutationVariables = {key: string}
+
+    /** @summary Re-crawl and reindex an existing managed documentation RAG source */
+export const useSyncRagDocsByKey = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof syncRagDocsByKey>>, TError,SyncRagDocsByKeyMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof syncRagDocsByKey>>,
+        TError,
+        SyncRagDocsByKeyMutationVariables,
+        TContext
+      > => {
+      return useMutation(getSyncRagDocsByKeyMutationOptions(options), queryClient);
+    }
+
+export const getIngestRagFolderUrl = () => {
+
+
+
+
+  return `/api/rag/ingest/folder`
+}
+
+/**
+ * @summary Ingest and index a local directory or uploaded files into a managed RAG source
+ */
+export const ingestRagFolder = async (ragFolderIngestRequest?: RagFolderIngestRequest, options?: Parameters<typeof deskFetch>[1]): Promise<RAGIngestResponse> => {
+
+  return deskFetch<RAGIngestResponse>(getIngestRagFolderUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(ragFolderIngestRequest)
+  }
+);}
+
+
+
+
+
+export const getIngestRagFolderMutationKey = () => ['ingestRagFolder'] as const;
+
+export const getIngestRagFolderMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof ingestRagFolder>>, TError,IngestRagFolderMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof ingestRagFolder>>, TError,IngestRagFolderMutationVariables, TContext> => {
+
+const mutationKey = getIngestRagFolderMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof ingestRagFolder>>, IngestRagFolderMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  ingestRagFolder(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type IngestRagFolderMutationResult = NonNullable<Awaited<ReturnType<typeof ingestRagFolder>>>
+    export type IngestRagFolderMutationBody = RagFolderIngestRequest | undefined
+    export type IngestRagFolderMutationError = ErrorModel
+    export type IngestRagFolderMutationVariables = {data?: RagFolderIngestRequest}
+
+    /** @summary Ingest and index a local directory or uploaded files into a managed RAG source */
+export const useIngestRagFolder = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof ingestRagFolder>>, TError,IngestRagFolderMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof ingestRagFolder>>,
+        TError,
+        IngestRagFolderMutationVariables,
+        TContext
+      > => {
+      return useMutation(getIngestRagFolderMutationOptions(options), queryClient);
+    }
+
+export const getIngestRagPackagesUrl = () => {
+
+
+
+
+  return `/api/rag/ingest/packages`
+}
+
+/**
+ * @summary Index installed dependency documentation from the active repository
+ */
+export const ingestRagPackages = async ( options?: Parameters<typeof deskFetch>[1]): Promise<RAGIngestResponse> => {
+
+  return deskFetch<RAGIngestResponse>(getIngestRagPackagesUrl(),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getIngestRagPackagesMutationKey = () => ['ingestRagPackages'] as const;
+
+export const getIngestRagPackagesMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof ingestRagPackages>>, TError,void, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof ingestRagPackages>>, TError,void, TContext> => {
+
+const mutationKey = getIngestRagPackagesMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof ingestRagPackages>>, void> = () => {
+
+
+          return  ingestRagPackages(requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type IngestRagPackagesMutationResult = NonNullable<Awaited<ReturnType<typeof ingestRagPackages>>>
+
+    export type IngestRagPackagesMutationError = ErrorModel
+
+
+    /** @summary Index installed dependency documentation from the active repository */
+export const useIngestRagPackages = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof ingestRagPackages>>, TError,void, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof ingestRagPackages>>,
+        TError,
+        void,
+        TContext
+      > => {
+      return useMutation(getIngestRagPackagesMutationOptions(options), queryClient);
+    }
+
+export const getPullRagModelUrl = () => {
+
+
+
+
+  return `/api/rag/models/pull`
+}
+
+/**
+ * @summary Download the configured local llama.cpp embedding or rerank model
+ */
+export const pullRagModel = async (rAGPullModelRequest?: RAGPullModelRequest, options?: Parameters<typeof deskFetch>[1]): Promise<RAGPullModelResponse> => {
+
+  return deskFetch<RAGPullModelResponse>(getPullRagModelUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(rAGPullModelRequest)
+  }
+);}
+
+
+
+
+
+export const getPullRagModelMutationKey = () => ['pullRagModel'] as const;
+
+export const getPullRagModelMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof pullRagModel>>, TError,PullRagModelMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof pullRagModel>>, TError,PullRagModelMutationVariables, TContext> => {
+
+const mutationKey = getPullRagModelMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof pullRagModel>>, PullRagModelMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  pullRagModel(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type PullRagModelMutationResult = NonNullable<Awaited<ReturnType<typeof pullRagModel>>>
+    export type PullRagModelMutationBody = RAGPullModelRequest | undefined
+    export type PullRagModelMutationError = ErrorModel
+    export type PullRagModelMutationVariables = {data?: RAGPullModelRequest}
+
+    /** @summary Download the configured local llama.cpp embedding or rerank model */
+export const usePullRagModel = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof pullRagModel>>, TError,PullRagModelMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof pullRagModel>>,
+        TError,
+        PullRagModelMutationVariables,
+        TContext
+      > => {
+      return useMutation(getPullRagModelMutationOptions(options), queryClient);
+    }
+
+export const getReadRagDocumentUrl = (params?: ReadRagDocumentParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/rag/read?${stringifiedParams}` : `/api/rag/read`
+}
+
+/**
+ * @summary Read a RAG document or section by rag:// or vernier:// URI
+ */
+export const readRagDocument = async (params?: ReadRagDocumentParams, options?: Parameters<typeof deskFetch>[1]): Promise<RAGReadResponse> => {
+
+  return deskFetch<RAGReadResponse>(getReadRagDocumentUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getReadRagDocumentQueryKey = (params?: ReadRagDocumentParams,) => {
+    const queryKey = [
+    `/api/rag/read`, ...(params ? [params] : [])
+    ] as const;
+    return queryKey;
+    }
+
+
+export const getReadRagDocumentQueryOptions = <TData = Awaited<ReturnType<typeof readRagDocument>>, TError = ErrorModel>(params?: ReadRagDocumentParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof readRagDocument>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getReadRagDocumentQueryKey(params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof readRagDocument>>> = ({ signal }) => readRagDocument(params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof readRagDocument>>, TError, TData> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof readRagDocument>>, TError> }
+}
+
+export type ReadRagDocumentQueryResult = NonNullable<Awaited<ReturnType<typeof readRagDocument>>>
+export type ReadRagDocumentQueryError = ErrorModel
+
+
+/** @summary Read a RAG document or section by rag:// or vernier:// URI */
+export function useReadRagDocument<TData = Awaited<ReturnType<typeof readRagDocument>>, TError = ErrorModel>(
+ params: undefined |  ReadRagDocumentParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof readRagDocument>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof readRagDocument>>,
+          TError,
+          Awaited<ReturnType<typeof readRagDocument>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof readRagDocument>>, TError> }
+/** @summary Read a RAG document or section by rag:// or vernier:// URI */
+export function useReadRagDocument<TData = Awaited<ReturnType<typeof readRagDocument>>, TError = ErrorModel>(
+ params?: ReadRagDocumentParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof readRagDocument>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof readRagDocument>>,
+          TError,
+          Awaited<ReturnType<typeof readRagDocument>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof readRagDocument>>, TError> }
+/** @summary Read a RAG document or section by rag:// or vernier:// URI */
+export function useReadRagDocument<TData = Awaited<ReturnType<typeof readRagDocument>>, TError = ErrorModel>(
+ params?: ReadRagDocumentParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof readRagDocument>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof readRagDocument>>, TError> }
+/** @summary Read a RAG document or section by rag:// or vernier:// URI */
+export function useReadRagDocument<TData = Awaited<ReturnType<typeof readRagDocument>>, TError = ErrorModel>(
+ params?: ReadRagDocumentParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof readRagDocument>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof readRagDocument>>, TError> } {
+
+  const queryOptions = getReadRagDocumentQueryOptions(params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof readRagDocument>>, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getReindexRagUrl = () => {
+
+
+
+
+  return `/api/rag/reindex`
+}
+
+/**
+ * @summary Reindex one or all RAG sources and refresh embeddings
+ */
+export const reindexRag = async (rAGReindexRequest?: RAGReindexRequest, options?: Parameters<typeof deskFetch>[1]): Promise<RAGReindexResponse> => {
+
+  return deskFetch<RAGReindexResponse>(getReindexRagUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(rAGReindexRequest)
+  }
+);}
+
+
+
+
+
+export const getReindexRagMutationKey = () => ['reindexRag'] as const;
+
+export const getReindexRagMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof reindexRag>>, TError,ReindexRagMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof reindexRag>>, TError,ReindexRagMutationVariables, TContext> => {
+
+const mutationKey = getReindexRagMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof reindexRag>>, ReindexRagMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  reindexRag(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type ReindexRagMutationResult = NonNullable<Awaited<ReturnType<typeof reindexRag>>>
+    export type ReindexRagMutationBody = RAGReindexRequest | undefined
+    export type ReindexRagMutationError = ErrorModel
+    export type ReindexRagMutationVariables = {data?: RAGReindexRequest}
+
+    /** @summary Reindex one or all RAG sources and refresh embeddings */
+export const useReindexRag = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof reindexRag>>, TError,ReindexRagMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof reindexRag>>,
+        TError,
+        ReindexRagMutationVariables,
+        TContext
+      > => {
+      return useMutation(getReindexRagMutationOptions(options), queryClient);
+    }
+
+export const getSearchRagUrl = (params?: SearchRagParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/rag/search?${stringifiedParams}` : `/api/rag/search`
+}
+
+/**
+ * @summary Search indexed RAG documents with hybrid lexical + vector retrieval
+ */
+export const searchRag = async (params?: SearchRagParams, options?: Parameters<typeof deskFetch>[1]): Promise<RAGSearchResponse> => {
+
+  return deskFetch<RAGSearchResponse>(getSearchRagUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getSearchRagQueryKey = (params?: SearchRagParams,) => {
+    const queryKey = [
+    `/api/rag/search`, ...(params ? [params] : [])
+    ] as const;
+    return queryKey;
+    }
+
+
+export const getSearchRagQueryOptions = <TData = Awaited<ReturnType<typeof searchRag>>, TError = ErrorModel>(params?: SearchRagParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof searchRag>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getSearchRagQueryKey(params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof searchRag>>> = ({ signal }) => searchRag(params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof searchRag>>, TError, TData> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof searchRag>>, TError> }
+}
+
+export type SearchRagQueryResult = NonNullable<Awaited<ReturnType<typeof searchRag>>>
+export type SearchRagQueryError = ErrorModel
+
+
+/** @summary Search indexed RAG documents with hybrid lexical + vector retrieval */
+export function useSearchRag<TData = Awaited<ReturnType<typeof searchRag>>, TError = ErrorModel>(
+ params: undefined |  SearchRagParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof searchRag>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof searchRag>>,
+          TError,
+          Awaited<ReturnType<typeof searchRag>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof searchRag>>, TError> }
+/** @summary Search indexed RAG documents with hybrid lexical + vector retrieval */
+export function useSearchRag<TData = Awaited<ReturnType<typeof searchRag>>, TError = ErrorModel>(
+ params?: SearchRagParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof searchRag>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof searchRag>>,
+          TError,
+          Awaited<ReturnType<typeof searchRag>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof searchRag>>, TError> }
+/** @summary Search indexed RAG documents with hybrid lexical + vector retrieval */
+export function useSearchRag<TData = Awaited<ReturnType<typeof searchRag>>, TError = ErrorModel>(
+ params?: SearchRagParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof searchRag>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof searchRag>>, TError> }
+/** @summary Search indexed RAG documents with hybrid lexical + vector retrieval */
+export function useSearchRag<TData = Awaited<ReturnType<typeof searchRag>>, TError = ErrorModel>(
+ params?: SearchRagParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof searchRag>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof searchRag>>, TError> } {
+
+  const queryOptions = getSearchRagQueryOptions(params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof searchRag>>, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getListRagSourcesUrl = (params?: ListRagSourcesParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/rag/sources?${stringifiedParams}` : `/api/rag/sources`
+}
+
+/**
+ * @summary List registered RAG sources and runtime status, or paginate documents for one source
+ */
+export const listRagSources = async (params?: ListRagSourcesParams, options?: Parameters<typeof deskFetch>[1]): Promise<RAGSourcesListResponse> => {
+
+  return deskFetch<RAGSourcesListResponse>(getListRagSourcesUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListRagSourcesQueryKey = (params?: ListRagSourcesParams,) => {
+    const queryKey = [
+    `/api/rag/sources`, ...(params ? [params] : [])
+    ] as const;
+    return queryKey;
+    }
+
+
+export const getListRagSourcesQueryOptions = <TData = Awaited<ReturnType<typeof listRagSources>>, TError = ErrorModel>(params?: ListRagSourcesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listRagSources>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListRagSourcesQueryKey(params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listRagSources>>> = ({ signal }) => listRagSources(params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listRagSources>>, TError, TData> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listRagSources>>, TError> }
+}
+
+export type ListRagSourcesQueryResult = NonNullable<Awaited<ReturnType<typeof listRagSources>>>
+export type ListRagSourcesQueryError = ErrorModel
+
+
+/** @summary List registered RAG sources and runtime status, or paginate documents for one source */
+export function useListRagSources<TData = Awaited<ReturnType<typeof listRagSources>>, TError = ErrorModel>(
+ params: undefined |  ListRagSourcesParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listRagSources>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listRagSources>>,
+          TError,
+          Awaited<ReturnType<typeof listRagSources>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listRagSources>>, TError> }
+/** @summary List registered RAG sources and runtime status, or paginate documents for one source */
+export function useListRagSources<TData = Awaited<ReturnType<typeof listRagSources>>, TError = ErrorModel>(
+ params?: ListRagSourcesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listRagSources>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listRagSources>>,
+          TError,
+          Awaited<ReturnType<typeof listRagSources>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listRagSources>>, TError> }
+/** @summary List registered RAG sources and runtime status, or paginate documents for one source */
+export function useListRagSources<TData = Awaited<ReturnType<typeof listRagSources>>, TError = ErrorModel>(
+ params?: ListRagSourcesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listRagSources>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listRagSources>>, TError> }
+/** @summary List registered RAG sources and runtime status, or paginate documents for one source */
+export function useListRagSources<TData = Awaited<ReturnType<typeof listRagSources>>, TError = ErrorModel>(
+ params?: ListRagSourcesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listRagSources>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listRagSources>>, TError> } {
+
+  const queryOptions = getListRagSourcesQueryOptions(params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listRagSources>>, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getUpsertRagSourceUrl = () => {
+
+
+
+
+  return `/api/rag/sources`
+}
+
+/**
+ * @summary Create or update a RAG knowledge source directory
+ */
+export const upsertRagSource = async (rAGUpsertSourceRequest?: RAGUpsertSourceRequest, options?: Parameters<typeof deskFetch>[1]): Promise<RAGUpsertSourceResponse> => {
+
+  return deskFetch<RAGUpsertSourceResponse>(getUpsertRagSourceUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(rAGUpsertSourceRequest)
+  }
+);}
+
+
+
+
+
+export const getUpsertRagSourceMutationKey = () => ['upsertRagSource'] as const;
+
+export const getUpsertRagSourceMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof upsertRagSource>>, TError,UpsertRagSourceMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof upsertRagSource>>, TError,UpsertRagSourceMutationVariables, TContext> => {
+
+const mutationKey = getUpsertRagSourceMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof upsertRagSource>>, UpsertRagSourceMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  upsertRagSource(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type UpsertRagSourceMutationResult = NonNullable<Awaited<ReturnType<typeof upsertRagSource>>>
+    export type UpsertRagSourceMutationBody = RAGUpsertSourceRequest | undefined
+    export type UpsertRagSourceMutationError = ErrorModel
+    export type UpsertRagSourceMutationVariables = {data?: RAGUpsertSourceRequest}
+
+    /** @summary Create or update a RAG knowledge source directory */
+export const useUpsertRagSource = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof upsertRagSource>>, TError,UpsertRagSourceMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof upsertRagSource>>,
+        TError,
+        UpsertRagSourceMutationVariables,
+        TContext
+      > => {
+      return useMutation(getUpsertRagSourceMutationOptions(options), queryClient);
+    }
+
+export const getDeleteRagSourceUrl = (key: string,) => {
+
+
+
+
+  return `/api/rag/sources/${key}`
+}
+
+/**
+ * @summary Delete a RAG knowledge source and its indexed documents
+ */
+export const deleteRagSource = async (key: string, options?: Parameters<typeof deskFetch>[1]): Promise<RAGDeleteSourceResponse> => {
+
+  return deskFetch<RAGDeleteSourceResponse>(getDeleteRagSourceUrl(key),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+
+export const getDeleteRagSourceMutationKey = () => ['deleteRagSource'] as const;
+
+export const getDeleteRagSourceMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteRagSource>>, TError,DeleteRagSourceMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof deleteRagSource>>, TError,DeleteRagSourceMutationVariables, TContext> => {
+
+const mutationKey = getDeleteRagSourceMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof deleteRagSource>>, DeleteRagSourceMutationVariables> = (props) => {
+          const {key} = props ?? {};
+
+          return  deleteRagSource(key,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DeleteRagSourceMutationResult = NonNullable<Awaited<ReturnType<typeof deleteRagSource>>>
+
+    export type DeleteRagSourceMutationError = ErrorModel
+    export type DeleteRagSourceMutationVariables = {key: string}
+
+    /** @summary Delete a RAG knowledge source and its indexed documents */
+export const useDeleteRagSource = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteRagSource>>, TError,DeleteRagSourceMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof deleteRagSource>>,
+        TError,
+        DeleteRagSourceMutationVariables,
+        TContext
+      > => {
+      return useMutation(getDeleteRagSourceMutationOptions(options), queryClient);
+    }
+
+export const getSyncRagDocsUrl = () => {
+
+
+
+
+  return `/api/rag/sync/docs`
+}
+
+/**
+ * @summary Synchronize one or all managed documentation RAG sources
+ */
+export const syncRagDocs = async (ragSyncDocsRequest?: RagSyncDocsRequest, options?: Parameters<typeof deskFetch>[1]): Promise<RAGIngestResponse> => {
+
+  return deskFetch<RAGIngestResponse>(getSyncRagDocsUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(ragSyncDocsRequest)
+  }
+);}
+
+
+
+
+
+export const getSyncRagDocsMutationKey = () => ['syncRagDocs'] as const;
+
+export const getSyncRagDocsMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof syncRagDocs>>, TError,SyncRagDocsMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof syncRagDocs>>, TError,SyncRagDocsMutationVariables, TContext> => {
+
+const mutationKey = getSyncRagDocsMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof syncRagDocs>>, SyncRagDocsMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  syncRagDocs(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SyncRagDocsMutationResult = NonNullable<Awaited<ReturnType<typeof syncRagDocs>>>
+    export type SyncRagDocsMutationBody = RagSyncDocsRequest | undefined
+    export type SyncRagDocsMutationError = ErrorModel
+    export type SyncRagDocsMutationVariables = {data?: RagSyncDocsRequest}
+
+    /** @summary Synchronize one or all managed documentation RAG sources */
+export const useSyncRagDocs = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof syncRagDocs>>, TError,SyncRagDocsMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof syncRagDocs>>,
+        TError,
+        SyncRagDocsMutationVariables,
+        TContext
+      > => {
+      return useMutation(getSyncRagDocsMutationOptions(options), queryClient);
+    }
+
 export const getGetActivityTimelineUrl = (params?: GetActivityTimelineParams,) => {
   const normalizedParams = new URLSearchParams();
 
@@ -8423,6 +12528,187 @@ export function useGetActivityTimeline<TData = Awaited<ReturnType<typeof getActi
 
 
 
+
+export const getListReviewArtifactsUrl = (params?: ListReviewArtifactsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/review-artifacts?${stringifiedParams}` : `/api/review-artifacts`
+}
+
+/**
+ * @summary List review artifacts for a review request or work run
+ */
+export const listReviewArtifacts = async (params?: ListReviewArtifactsParams, options?: Parameters<typeof deskFetch>[1]): Promise<ListResponse> => {
+
+  return deskFetch<ListResponse>(getListReviewArtifactsUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListReviewArtifactsQueryKey = (params?: ListReviewArtifactsParams,) => {
+    const queryKey = [
+    `/api/review-artifacts`, ...(params ? [params] : [])
+    ] as const;
+    return queryKey;
+    }
+
+
+export const getListReviewArtifactsQueryOptions = <TData = Awaited<ReturnType<typeof listReviewArtifacts>>, TError = ErrorModel>(params?: ListReviewArtifactsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listReviewArtifacts>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListReviewArtifactsQueryKey(params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listReviewArtifacts>>> = ({ signal }) => listReviewArtifacts(params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listReviewArtifacts>>, TError, TData> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listReviewArtifacts>>, TError> }
+}
+
+export type ListReviewArtifactsQueryResult = NonNullable<Awaited<ReturnType<typeof listReviewArtifacts>>>
+export type ListReviewArtifactsQueryError = ErrorModel
+
+
+/** @summary List review artifacts for a review request or work run */
+export function useListReviewArtifacts<TData = Awaited<ReturnType<typeof listReviewArtifacts>>, TError = ErrorModel>(
+ params: undefined |  ListReviewArtifactsParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listReviewArtifacts>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listReviewArtifacts>>,
+          TError,
+          Awaited<ReturnType<typeof listReviewArtifacts>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listReviewArtifacts>>, TError> }
+/** @summary List review artifacts for a review request or work run */
+export function useListReviewArtifacts<TData = Awaited<ReturnType<typeof listReviewArtifacts>>, TError = ErrorModel>(
+ params?: ListReviewArtifactsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listReviewArtifacts>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listReviewArtifacts>>,
+          TError,
+          Awaited<ReturnType<typeof listReviewArtifacts>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listReviewArtifacts>>, TError> }
+/** @summary List review artifacts for a review request or work run */
+export function useListReviewArtifacts<TData = Awaited<ReturnType<typeof listReviewArtifacts>>, TError = ErrorModel>(
+ params?: ListReviewArtifactsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listReviewArtifacts>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listReviewArtifacts>>, TError> }
+/** @summary List review artifacts for a review request or work run */
+export function useListReviewArtifacts<TData = Awaited<ReturnType<typeof listReviewArtifacts>>, TError = ErrorModel>(
+ params?: ListReviewArtifactsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listReviewArtifacts>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listReviewArtifacts>>, TError> } {
+
+  const queryOptions = getListReviewArtifactsQueryOptions(params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listReviewArtifacts>>, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getCreateReviewArtifactUrl = () => {
+
+
+
+
+  return `/api/review-artifacts`
+}
+
+/**
+ * @summary Upload and persist a review evidence artifact
+ */
+export const createReviewArtifact = async (createRequest?: CreateRequest, options?: Parameters<typeof deskFetch>[1]): Promise<ReviewArtifactRecord> => {
+
+  return deskFetch<ReviewArtifactRecord>(getCreateReviewArtifactUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(createRequest)
+  }
+);}
+
+
+
+
+
+export const getCreateReviewArtifactMutationKey = () => ['createReviewArtifact'] as const;
+
+export const getCreateReviewArtifactMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createReviewArtifact>>, TError,CreateReviewArtifactMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof createReviewArtifact>>, TError,CreateReviewArtifactMutationVariables, TContext> => {
+
+const mutationKey = getCreateReviewArtifactMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof createReviewArtifact>>, CreateReviewArtifactMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  createReviewArtifact(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CreateReviewArtifactMutationResult = NonNullable<Awaited<ReturnType<typeof createReviewArtifact>>>
+    export type CreateReviewArtifactMutationBody = CreateRequest | undefined
+    export type CreateReviewArtifactMutationError = ErrorModel
+    export type CreateReviewArtifactMutationVariables = {data?: CreateRequest}
+
+    /** @summary Upload and persist a review evidence artifact */
+export const useCreateReviewArtifact = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createReviewArtifact>>, TError,CreateReviewArtifactMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof createReviewArtifact>>,
+        TError,
+        CreateReviewArtifactMutationVariables,
+        TContext
+      > => {
+      return useMutation(getCreateReviewArtifactMutationOptions(options), queryClient);
+    }
 
 export const getGetReviewDetailUrl = (id: string,) => {
 
@@ -9623,6 +13909,501 @@ export const usePostSearchUniversal = <TError = ErrorModel,
       > => {
       return useMutation(getPostSearchUniversalMutationOptions(options), queryClient);
     }
+
+export const getGetSharedContextBriefUrl = (params?: GetSharedContextBriefParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/shared-context/brief?${stringifiedParams}` : `/api/shared-context/brief`
+}
+
+/**
+ * @summary Read the latest active pinned shared-context brief snapshot for a scope
+ */
+export const getSharedContextBrief = async (params?: GetSharedContextBriefParams, options?: Parameters<typeof deskFetch>[1]): Promise<PinnedBriefListResponse> => {
+
+  return deskFetch<PinnedBriefListResponse>(getGetSharedContextBriefUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetSharedContextBriefQueryKey = (params?: GetSharedContextBriefParams,) => {
+    const queryKey = [
+    `/api/shared-context/brief`, ...(params ? [params] : [])
+    ] as const;
+    return queryKey;
+    }
+
+
+export const getGetSharedContextBriefQueryOptions = <TData = Awaited<ReturnType<typeof getSharedContextBrief>>, TError = ErrorModel>(params?: GetSharedContextBriefParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getSharedContextBrief>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetSharedContextBriefQueryKey(params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getSharedContextBrief>>> = ({ signal }) => getSharedContextBrief(params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getSharedContextBrief>>, TError, TData> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getSharedContextBrief>>, TError> }
+}
+
+export type GetSharedContextBriefQueryResult = NonNullable<Awaited<ReturnType<typeof getSharedContextBrief>>>
+export type GetSharedContextBriefQueryError = ErrorModel
+
+
+/** @summary Read the latest active pinned shared-context brief snapshot for a scope */
+export function useGetSharedContextBrief<TData = Awaited<ReturnType<typeof getSharedContextBrief>>, TError = ErrorModel>(
+ params: undefined |  GetSharedContextBriefParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getSharedContextBrief>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getSharedContextBrief>>,
+          TError,
+          Awaited<ReturnType<typeof getSharedContextBrief>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getSharedContextBrief>>, TError> }
+/** @summary Read the latest active pinned shared-context brief snapshot for a scope */
+export function useGetSharedContextBrief<TData = Awaited<ReturnType<typeof getSharedContextBrief>>, TError = ErrorModel>(
+ params?: GetSharedContextBriefParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getSharedContextBrief>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getSharedContextBrief>>,
+          TError,
+          Awaited<ReturnType<typeof getSharedContextBrief>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getSharedContextBrief>>, TError> }
+/** @summary Read the latest active pinned shared-context brief snapshot for a scope */
+export function useGetSharedContextBrief<TData = Awaited<ReturnType<typeof getSharedContextBrief>>, TError = ErrorModel>(
+ params?: GetSharedContextBriefParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getSharedContextBrief>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getSharedContextBrief>>, TError> }
+/** @summary Read the latest active pinned shared-context brief snapshot for a scope */
+export function useGetSharedContextBrief<TData = Awaited<ReturnType<typeof getSharedContextBrief>>, TError = ErrorModel>(
+ params?: GetSharedContextBriefParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getSharedContextBrief>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getSharedContextBrief>>, TError> } {
+
+  const queryOptions = getGetSharedContextBriefQueryOptions(params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof getSharedContextBrief>>, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getPutSharedContextBriefUrl = (params?: PutSharedContextBriefParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/shared-context/brief?${stringifiedParams}` : `/api/shared-context/brief`
+}
+
+/**
+ * @summary Author a versioned replacement for a pinned shared-context brief slice
+ */
+export const putSharedContextBrief = async (pinnedBriefUpdate?: PinnedBriefUpdate,
+    params?: PutSharedContextBriefParams, options?: Parameters<typeof deskFetch>[1]): Promise<PinnedBriefReceipt> => {
+
+  return deskFetch<PinnedBriefReceipt>(getPutSharedContextBriefUrl(params),
+  {
+    ...options,
+    method: 'PUT',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(pinnedBriefUpdate)
+  }
+);}
+
+
+
+
+
+export const getPutSharedContextBriefMutationKey = () => ['putSharedContextBrief'] as const;
+
+export const getPutSharedContextBriefMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof putSharedContextBrief>>, TError,PutSharedContextBriefMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof putSharedContextBrief>>, TError,PutSharedContextBriefMutationVariables, TContext> => {
+
+const mutationKey = getPutSharedContextBriefMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof putSharedContextBrief>>, PutSharedContextBriefMutationVariables> = (props) => {
+          const {data,params} = props ?? {};
+
+          return  putSharedContextBrief(data,params,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type PutSharedContextBriefMutationResult = NonNullable<Awaited<ReturnType<typeof putSharedContextBrief>>>
+    export type PutSharedContextBriefMutationBody = PinnedBriefUpdate | undefined
+    export type PutSharedContextBriefMutationError = ErrorModel
+    export type PutSharedContextBriefMutationVariables = {data?: PinnedBriefUpdate;params?: PutSharedContextBriefParams}
+
+    /** @summary Author a versioned replacement for a pinned shared-context brief slice */
+export const usePutSharedContextBrief = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof putSharedContextBrief>>, TError,PutSharedContextBriefMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof putSharedContextBrief>>,
+        TError,
+        PutSharedContextBriefMutationVariables,
+        TContext
+      > => {
+      return useMutation(getPutSharedContextBriefMutationOptions(options), queryClient);
+    }
+
+export const getListSignalsUrl = (params?: ListSignalsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/signals?${stringifiedParams}` : `/api/signals`
+}
+
+/**
+ * @summary List current head Signal v1 revisions for the active Desk project
+ */
+export const listSignals = async (params?: ListSignalsParams, options?: Parameters<typeof deskFetch>[1]): Promise<SignalsListResponse> => {
+
+  return deskFetch<SignalsListResponse>(getListSignalsUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListSignalsQueryKey = (params?: ListSignalsParams,) => {
+    const queryKey = [
+    `/api/signals`, ...(params ? [params] : [])
+    ] as const;
+    return queryKey;
+    }
+
+
+export const getListSignalsQueryOptions = <TData = Awaited<ReturnType<typeof listSignals>>, TError = ErrorModel>(params?: ListSignalsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listSignals>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListSignalsQueryKey(params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listSignals>>> = ({ signal }) => listSignals(params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listSignals>>, TError, TData> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listSignals>>, TError> }
+}
+
+export type ListSignalsQueryResult = NonNullable<Awaited<ReturnType<typeof listSignals>>>
+export type ListSignalsQueryError = ErrorModel
+
+
+/** @summary List current head Signal v1 revisions for the active Desk project */
+export function useListSignals<TData = Awaited<ReturnType<typeof listSignals>>, TError = ErrorModel>(
+ params: undefined |  ListSignalsParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listSignals>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listSignals>>,
+          TError,
+          Awaited<ReturnType<typeof listSignals>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listSignals>>, TError> }
+/** @summary List current head Signal v1 revisions for the active Desk project */
+export function useListSignals<TData = Awaited<ReturnType<typeof listSignals>>, TError = ErrorModel>(
+ params?: ListSignalsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listSignals>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listSignals>>,
+          TError,
+          Awaited<ReturnType<typeof listSignals>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listSignals>>, TError> }
+/** @summary List current head Signal v1 revisions for the active Desk project */
+export function useListSignals<TData = Awaited<ReturnType<typeof listSignals>>, TError = ErrorModel>(
+ params?: ListSignalsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listSignals>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listSignals>>, TError> }
+/** @summary List current head Signal v1 revisions for the active Desk project */
+export function useListSignals<TData = Awaited<ReturnType<typeof listSignals>>, TError = ErrorModel>(
+ params?: ListSignalsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listSignals>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listSignals>>, TError> } {
+
+  const queryOptions = getListSignalsQueryOptions(params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listSignals>>, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getPostSignalUrl = (params?: PostSignalParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/signals?${stringifiedParams}` : `/api/signals`
+}
+
+/**
+ * @summary Deliver a Signal v1 observation or withdrawal from a bound connector
+ */
+export const postSignal = async (signalV1?: SignalV1,
+    params?: PostSignalParams, options?: Parameters<typeof deskFetch>[1]): Promise<SignalV1HTTPReceipt> => {
+
+  return deskFetch<SignalV1HTTPReceipt>(getPostSignalUrl(params),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(signalV1)
+  }
+);}
+
+
+
+
+
+export const getPostSignalMutationKey = () => ['postSignal'] as const;
+
+export const getPostSignalMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postSignal>>, TError,PostSignalMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof postSignal>>, TError,PostSignalMutationVariables, TContext> => {
+
+const mutationKey = getPostSignalMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof postSignal>>, PostSignalMutationVariables> = (props) => {
+          const {data,params} = props ?? {};
+
+          return  postSignal(data,params,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type PostSignalMutationResult = NonNullable<Awaited<ReturnType<typeof postSignal>>>
+    export type PostSignalMutationBody = SignalV1 | undefined
+    export type PostSignalMutationError = ErrorModel
+    export type PostSignalMutationVariables = {data?: SignalV1;params?: PostSignalParams}
+
+    /** @summary Deliver a Signal v1 observation or withdrawal from a bound connector */
+export const usePostSignal = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postSignal>>, TError,PostSignalMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof postSignal>>,
+        TError,
+        PostSignalMutationVariables,
+        TContext
+      > => {
+      return useMutation(getPostSignalMutationOptions(options), queryClient);
+    }
+
+export const getListSignalRevisionsUrl = (id: string,
+    params?: ListSignalRevisionsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/signals/${id}/revisions?${stringifiedParams}` : `/api/signals/${id}/revisions`
+}
+
+/**
+ * @summary List the complete revision history of a Signal v1 item for one connection
+ */
+export const listSignalRevisions = async (id: string,
+    params?: ListSignalRevisionsParams, options?: Parameters<typeof deskFetch>[1]): Promise<SignalRevisionsListResponse> => {
+
+  return deskFetch<SignalRevisionsListResponse>(getListSignalRevisionsUrl(id,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListSignalRevisionsQueryKey = (id: string,
+    params?: ListSignalRevisionsParams,) => {
+    const queryKey = [
+    `/api/signals/${id}/revisions`, ...(params ? [params] : [])
+    ] as const;
+    return queryKey;
+    }
+
+
+export const getListSignalRevisionsQueryOptions = <TData = Awaited<ReturnType<typeof listSignalRevisions>>, TError = ErrorModel>(id: string,
+    params?: ListSignalRevisionsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listSignalRevisions>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListSignalRevisionsQueryKey(id,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listSignalRevisions>>> = ({ signal }) => listSignalRevisions(id,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: id !== null && id !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listSignalRevisions>>, TError, TData> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listSignalRevisions>>, TError> }
+}
+
+export type ListSignalRevisionsQueryResult = NonNullable<Awaited<ReturnType<typeof listSignalRevisions>>>
+export type ListSignalRevisionsQueryError = ErrorModel
+
+
+/** @summary List the complete revision history of a Signal v1 item for one connection */
+export function useListSignalRevisions<TData = Awaited<ReturnType<typeof listSignalRevisions>>, TError = ErrorModel>(
+ id: string,
+    params: undefined |  ListSignalRevisionsParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listSignalRevisions>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listSignalRevisions>>,
+          TError,
+          Awaited<ReturnType<typeof listSignalRevisions>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listSignalRevisions>>, TError> }
+/** @summary List the complete revision history of a Signal v1 item for one connection */
+export function useListSignalRevisions<TData = Awaited<ReturnType<typeof listSignalRevisions>>, TError = ErrorModel>(
+ id: string,
+    params?: ListSignalRevisionsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listSignalRevisions>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listSignalRevisions>>,
+          TError,
+          Awaited<ReturnType<typeof listSignalRevisions>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listSignalRevisions>>, TError> }
+/** @summary List the complete revision history of a Signal v1 item for one connection */
+export function useListSignalRevisions<TData = Awaited<ReturnType<typeof listSignalRevisions>>, TError = ErrorModel>(
+ id: string,
+    params?: ListSignalRevisionsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listSignalRevisions>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listSignalRevisions>>, TError> }
+/** @summary List the complete revision history of a Signal v1 item for one connection */
+export function useListSignalRevisions<TData = Awaited<ReturnType<typeof listSignalRevisions>>, TError = ErrorModel>(
+ id: string,
+    params?: ListSignalRevisionsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listSignalRevisions>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listSignalRevisions>>, TError> } {
+
+  const queryOptions = getListSignalRevisionsQueryOptions(id,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, Awaited<ReturnType<typeof listSignalRevisions>>, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
 
 export const getGetStateUrl = (params?: GetStateParams,) => {
   const normalizedParams = new URLSearchParams();

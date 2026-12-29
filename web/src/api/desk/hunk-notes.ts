@@ -6,92 +6,51 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import * as React from "react";
-import { z } from "zod";
 import {
+  createTaskHunkNote as createTaskHunkNoteApi,
+  deleteTaskHunkNote as deleteTaskHunkNoteApi,
   getGetReviewDetailQueryKey,
   getGetStateQueryKey,
   getGetTaskDetailQueryKey,
+  listTaskHunkNotes as listTaskHunkNotesApi,
+  promoteTaskHunkNote as promoteTaskHunkNoteApi,
+  updateTaskHunkNote as updateTaskHunkNoteApi,
 } from "@/api/generated/desk";
-import { deskFetch, getDeskApiError } from "./http-helpers";
+import type {
+  CreateOperatorHunkNoteInput as GeneratedCreateOperatorHunkNoteInput,
+  DeleteOperatorHunkNoteResponse as GeneratedDeleteOperatorHunkNoteResponse,
+  OperatorHunkNote as GeneratedOperatorHunkNote,
+  OperatorHunkNotesListResponse as GeneratedOperatorHunkNotesListResponse,
+  PromoteOperatorHunkNoteInput as GeneratedPromoteOperatorHunkNoteInput,
+  PromoteOperatorHunkNoteResponse as GeneratedPromoteOperatorHunkNoteResponse,
+  UpdateOperatorHunkNoteInput as GeneratedUpdateOperatorHunkNoteInput,
+} from "@/api/generated/model";
+import { getDeskApiError } from "./http-helpers";
 
 export const HUNK_NOTE_STATUSES = ["active", "resolved", "promoted"] as const;
 export type HunkNoteStatus = (typeof HUNK_NOTE_STATUSES)[number];
 export type EditableHunkNoteStatus = "active" | "resolved";
 
-const optionalPositiveInt = z
-  .number()
-  .int()
-  .positive()
-  .nullable()
-  .transform((v) => v ?? undefined)
-  .optional();
-const optionalString = z
-  .string()
-  .nullable()
-  .transform((v) => v ?? undefined)
-  .optional();
+const HUNK_NOTE_STATUS_SET = new Set<string>(HUNK_NOTE_STATUSES);
 
-export const operatorHunkNoteSchema = z.object({
-  id: z.number().int().positive(),
-  parent_note_id: optionalPositiveInt,
-  task_id: z.string(),
-  part: z.string().default(""),
-  request_id: optionalPositiveInt,
-  live_snapshot_id: optionalPositiveInt,
-  tree_sha: optionalString,
-  repo: z.string().default(""),
-  file_path: z.string(),
-  blob_oid: optionalString,
-  hunk_header: optionalString,
-  hunk_fingerprint: optionalString,
-  line_key: optionalString,
-  author_id: z.string().default(""),
-  body: z.string(),
-  status: z.enum(HUNK_NOTE_STATUSES),
-  promoted_comment_id: optionalPositiveInt,
-  confidentiality: z.string().default("private"),
-  stale: z.boolean().default(false),
-  current_blob_oid: optionalString,
-  latest_request_id: optionalPositiveInt,
-  latest_tree_sha: optionalString,
-  created_at: z.string(),
-  updated_at: z.string(),
-});
+export type OperatorHunkNote = Omit<GeneratedOperatorHunkNote, "status"> & {
+  status: HunkNoteStatus;
+};
 
-export type OperatorHunkNote = z.infer<typeof operatorHunkNoteSchema>;
+export interface OperatorHunkNotesListResponse {
+  task_id: string;
+  confidentiality: string;
+  notes: OperatorHunkNote[];
+}
 
-export const operatorHunkNotesListResponseSchema = z.object({
-  task_id: z.string(),
-  confidentiality: z.string().default("private"),
-  notes: z
-    .array(operatorHunkNoteSchema)
-    .nullable()
-    .optional()
-    .transform((items) => items ?? []),
-});
+export type DeleteOperatorHunkNoteResponse = GeneratedDeleteOperatorHunkNoteResponse;
 
-export type OperatorHunkNotesListResponse = z.infer<
-  typeof operatorHunkNotesListResponseSchema
->;
-
-export const deleteOperatorHunkNoteResponseSchema = z.object({
-  deleted: z.boolean(),
-  id: z.number().int().positive(),
-});
-
-export type DeleteOperatorHunkNoteResponse = z.infer<
-  typeof deleteOperatorHunkNoteResponseSchema
->;
-
-export const promoteOperatorHunkNoteResponseSchema = z.object({
-  note: operatorHunkNoteSchema,
-  promoted_comment_id: z.number().int().positive(),
-  request_id: z.number().int().positive(),
-});
-
-export type PromoteOperatorHunkNoteResponse = z.infer<
-  typeof promoteOperatorHunkNoteResponseSchema
->;
+export type PromoteOperatorHunkNoteResponse = Omit<
+  GeneratedPromoteOperatorHunkNoteResponse,
+  "note"
+> & {
+  note: OperatorHunkNote;
+};
 
 export interface ListHunkNotesParams {
   part?: string;
@@ -99,32 +58,65 @@ export interface ListHunkNotesParams {
   status?: HunkNoteStatus;
 }
 
-export interface CreateOperatorHunkNoteInput {
-  parent_note_id?: number;
-  part?: string;
-  request_id?: number;
-  live_snapshot_id?: number;
-  tree_sha?: string;
-  repo?: string;
-  file_path?: string;
-  blob_oid?: string;
-  hunk_header?: string;
-  hunk_fingerprint?: string;
-  line_key?: string;
-  body: string;
-}
+export type CreateOperatorHunkNoteInput = GeneratedCreateOperatorHunkNoteInput;
 
-export interface UpdateOperatorHunkNoteInput {
-  body?: string;
+export interface UpdateOperatorHunkNoteInput
+  extends Omit<GeneratedUpdateOperatorHunkNoteInput, "status"> {
   status?: EditableHunkNoteStatus;
 }
 
-export interface PromoteOperatorHunkNoteInput {
-  request_id?: number;
-  line_number?: number;
-  line_key?: string;
-  commit_sha?: string;
-  body?: string;
+export type PromoteOperatorHunkNoteInput = GeneratedPromoteOperatorHunkNoteInput;
+
+function optionalPositiveInt(value: number | null | undefined): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) && value > 0
+    ? value
+    : undefined;
+}
+
+function optionalString(value: string | null | undefined): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+function normalizeHunkNote(raw: GeneratedOperatorHunkNote): OperatorHunkNote {
+  if (!HUNK_NOTE_STATUS_SET.has(raw.status)) {
+    throw new Error(`Invalid hunk note status: ${String(raw.status)}`);
+  }
+  return {
+    id: raw.id,
+    parent_note_id: optionalPositiveInt(raw.parent_note_id),
+    task_id: raw.task_id,
+    part: raw.part ?? "",
+    request_id: optionalPositiveInt(raw.request_id),
+    live_snapshot_id: optionalPositiveInt(raw.live_snapshot_id),
+    tree_sha: optionalString(raw.tree_sha),
+    repo: raw.repo ?? "",
+    file_path: raw.file_path,
+    blob_oid: optionalString(raw.blob_oid),
+    hunk_header: optionalString(raw.hunk_header),
+    hunk_fingerprint: optionalString(raw.hunk_fingerprint),
+    line_key: optionalString(raw.line_key),
+    author_id: raw.author_id ?? "",
+    body: raw.body,
+    status: raw.status as HunkNoteStatus,
+    promoted_comment_id: optionalPositiveInt(raw.promoted_comment_id),
+    confidentiality: raw.confidentiality ?? "private",
+    stale: Boolean(raw.stale),
+    current_blob_oid: optionalString(raw.current_blob_oid),
+    latest_request_id: optionalPositiveInt(raw.latest_request_id),
+    latest_tree_sha: optionalString(raw.latest_tree_sha),
+    created_at: raw.created_at,
+    updated_at: raw.updated_at,
+  };
+}
+
+function normalizeHunkNotesList(
+  raw: GeneratedOperatorHunkNotesListResponse,
+): OperatorHunkNotesListResponse {
+  return {
+    task_id: raw.task_id,
+    confidentiality: raw.confidentiality ?? "private",
+    notes: Array.isArray(raw.notes) ? raw.notes.map(normalizeHunkNote) : [],
+  };
 }
 
 const INERT_HUNK_NOTES_QUERY_CLIENT = new QueryClient({
@@ -137,12 +129,12 @@ const INERT_HUNK_NOTES_QUERY_CLIENT = new QueryClient({
   },
 });
 
-function buildHunkNotesBasePath(taskRef: string): string {
+function requireEncodedTaskRef(taskRef: string): string {
   const clean = taskRef.trim();
   if (!clean) {
     throw new Error("Task reference is required for hunk notes.");
   }
-  return `/api/tasks/${encodeURIComponent(clean)}/hunk-notes`;
+  return encodeURIComponent(clean);
 }
 
 export function getTaskHunkNotesQueryKey(
@@ -175,11 +167,9 @@ export async function listTaskHunkNotes(
   params?: ListHunkNotesParams,
   signal?: AbortSignal,
 ): Promise<OperatorHunkNotesListResponse> {
-  const raw = await deskFetch<unknown>(buildHunkNotesBasePath(taskRef), {
-    method: "GET",
-    cache: "no-store",
-    signal,
-    query: {
+  const raw = await listTaskHunkNotesApi(
+    requireEncodedTaskRef(taskRef),
+    {
       part: params?.part?.trim() || undefined,
       request_id:
         typeof params?.requestId === "number" && params.requestId > 0
@@ -187,20 +177,19 @@ export async function listTaskHunkNotes(
           : undefined,
       status: params?.status || undefined,
     },
-  });
-  return operatorHunkNotesListResponseSchema.parse(raw);
+    { cache: "no-store", signal },
+  );
+  return normalizeHunkNotesList(raw);
 }
 
 export async function createTaskHunkNote(
   taskRef: string,
   input: CreateOperatorHunkNoteInput,
 ): Promise<OperatorHunkNote> {
-  const raw = await deskFetch<unknown>(buildHunkNotesBasePath(taskRef), {
-    method: "POST",
+  const raw = await createTaskHunkNoteApi(requireEncodedTaskRef(taskRef), input, {
     cache: "no-store",
-    json: input,
   });
-  return operatorHunkNoteSchema.parse(raw);
+  return normalizeHunkNote(raw);
 }
 
 export async function updateTaskHunkNote(
@@ -208,29 +197,22 @@ export async function updateTaskHunkNote(
   noteId: number,
   input: UpdateOperatorHunkNoteInput,
 ): Promise<OperatorHunkNote> {
-  const raw = await deskFetch<unknown>(
-    `${buildHunkNotesBasePath(taskRef)}/${noteId}`,
-    {
-      method: "PATCH",
-      cache: "no-store",
-      json: input,
-    },
+  const raw = await updateTaskHunkNoteApi(
+    requireEncodedTaskRef(taskRef),
+    noteId,
+    input,
+    { cache: "no-store" },
   );
-  return operatorHunkNoteSchema.parse(raw);
+  return normalizeHunkNote(raw);
 }
 
 export async function deleteTaskHunkNote(
   taskRef: string,
   noteId: number,
 ): Promise<DeleteOperatorHunkNoteResponse> {
-  const raw = await deskFetch<unknown>(
-    `${buildHunkNotesBasePath(taskRef)}/${noteId}`,
-    {
-      method: "DELETE",
-      cache: "no-store",
-    },
-  );
-  return deleteOperatorHunkNoteResponseSchema.parse(raw);
+  return deleteTaskHunkNoteApi(requireEncodedTaskRef(taskRef), noteId, {
+    cache: "no-store",
+  });
 }
 
 export async function promoteTaskHunkNote(
@@ -238,15 +220,17 @@ export async function promoteTaskHunkNote(
   noteId: number,
   input: PromoteOperatorHunkNoteInput = {},
 ): Promise<PromoteOperatorHunkNoteResponse> {
-  const raw = await deskFetch<unknown>(
-    `${buildHunkNotesBasePath(taskRef)}/${noteId}/promote`,
-    {
-      method: "POST",
-      cache: "no-store",
-      json: input,
-    },
+  const raw = await promoteTaskHunkNoteApi(
+    requireEncodedTaskRef(taskRef),
+    noteId,
+    input,
+    { cache: "no-store" },
   );
-  return promoteOperatorHunkNoteResponseSchema.parse(raw);
+  return {
+    note: normalizeHunkNote(raw.note),
+    promoted_comment_id: raw.promoted_comment_id,
+    request_id: raw.request_id,
+  };
 }
 
 export function useTaskHunkNotes(
