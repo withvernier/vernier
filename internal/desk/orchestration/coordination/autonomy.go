@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -292,7 +292,7 @@ func (e *Autonomy) queueA4AutoMerge(ctx context.Context, cand transaction.AutoCa
 	}
 	riverQueue, qErr := ensureInsertOnlyRiverQueue(ctx, e.app.DB, &e.riverMu, &e.riverQueue)
 	if qErr != nil {
-		log.Printf("autonomy A4 river queue init failed: %v", qErr)
+		slog.Warn(fmt.Sprintf("autonomy A4 river queue init failed: %v", qErr))
 		return AutonomyAuditEntry{}, false
 	}
 	ensureHostRiverWorkers(e.app)
@@ -332,7 +332,7 @@ func (e *Autonomy) queueA4AutoMerge(ctx context.Context, cand transaction.AutoCa
 		return nil
 	})
 	if err != nil {
-		log.Printf("autonomy A4 veto enqueue tx failed: %v", err)
+		slog.Warn(fmt.Sprintf("autonomy A4 veto enqueue tx failed: %v", err))
 		return AutonomyAuditEntry{}, false
 	}
 	e.publishEvent(ctx, q, cand.TaskID, row.ID)

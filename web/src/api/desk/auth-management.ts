@@ -1,6 +1,17 @@
+import {
+  createAuthToken,
+  deleteAuthGitSecret,
+  deleteAuthMember,
+  listAuthGitSecrets,
+  listAuthMembers,
+  listAuthTokens,
+  revokeAuthToken,
+  upsertAuthGitSecret,
+  upsertAuthMember,
+} from "@/api/generated/desk";
 import { t } from "@/lib/i18n";
 import { getDeskBaseUrl } from "./auth-session";
-import { deskFetch, getDeskApiError } from "./http-helpers";
+import { getDeskApiError } from "./http-helpers";
 
 export type CreateTokenRoleOption = "operator" | "member" | "agent";
 export type GitSecretProvider = "github" | "gitlab" | "gitea";
@@ -199,10 +210,10 @@ function normalizeToken(raw: Partial<ApiTokenSummary>): ApiTokenSummary | null {
 }
 
 export async function listApiTokens(): Promise<ApiTokenSummary[]> {
-  const data = await deskFetch<ApiTokenListResponse | Partial<ApiTokenSummary>[] | undefined>(
-    "/api/auth/tokens",
-    { method: "GET" },
-  );
+  const data = (await listAuthTokens()) as
+    | ApiTokenListResponse
+    | Partial<ApiTokenSummary>[]
+    | undefined;
   const rawList = Array.isArray(data) ? data : (data?.tokens ?? []);
   return rawList
     .map(normalizeToken)
@@ -223,10 +234,7 @@ export async function createApiToken(
     payload.expires_in_days = params.expiresInDays;
   }
 
-  const data = await deskFetch<CreatedApiTokenPayload | undefined>("/api/auth/tokens", {
-    method: "POST",
-    json: payload,
-  });
+  const data = (await createAuthToken(payload)) as CreatedApiTokenPayload | undefined;
   const token = (data?.token ?? "").trim();
   const record = normalizeToken(data?.record ?? {}) ?? {
     id: Date.now(),
@@ -242,9 +250,7 @@ export async function createApiToken(
 }
 
 export async function revokeApiToken(id: number): Promise<void> {
-  await deskFetch<void>(`/api/auth/tokens/${encodeURIComponent(String(id))}`, {
-    method: "DELETE",
-  });
+  await revokeAuthToken(encodeURIComponent(String(id)));
 }
 
 function normalizeGitSecret(raw: Partial<GitSecretSummary>): GitSecretSummary | null {
@@ -264,10 +270,10 @@ function normalizeGitSecret(raw: Partial<GitSecretSummary>): GitSecretSummary | 
 }
 
 export async function listGitSecrets(): Promise<GitSecretSummary[]> {
-  const data = await deskFetch<GitSecretListResponse | Partial<GitSecretSummary>[] | undefined>(
-    "/api/auth/git-secrets",
-    { method: "GET" },
-  );
+  const data = (await listAuthGitSecrets()) as
+    | GitSecretListResponse
+    | Partial<GitSecretSummary>[]
+    | undefined;
   const rawList = Array.isArray(data) ? data : (data?.secrets ?? data?.items ?? []);
   return rawList
     .map(normalizeGitSecret)
@@ -277,15 +283,12 @@ export async function listGitSecrets(): Promise<GitSecretSummary[]> {
 export async function saveGitSecret(
   params: UpsertGitSecretParams,
 ): Promise<GitSecretSummary | null> {
-  const data = await deskFetch<SaveGitSecretResponse | undefined>("/api/auth/git-secrets", {
-    method: "PUT",
-    json: {
-      provider: params.provider,
-      host: params.host.trim(),
-      scope_kind: params.scope_kind?.trim() || "pr_publish",
-      token: params.token.trim(),
-    },
-  });
+  const data = (await upsertAuthGitSecret({
+    provider: params.provider,
+    host: params.host.trim(),
+    scope_kind: params.scope_kind?.trim() || "pr_publish",
+    token: params.token.trim(),
+  })) as SaveGitSecretResponse | undefined;
   if (!data) return null;
   return normalizeGitSecret(data.secret ?? data);
 }
@@ -295,13 +298,10 @@ export async function deleteGitSecret(target: {
   host: string;
   scope_kind: string;
 }): Promise<void> {
-  await deskFetch<void>("/api/auth/git-secrets", {
-    method: "DELETE",
-    query: {
-      provider: target.provider,
-      host: target.host,
-      scope_kind: target.scope_kind || "pr_publish",
-    },
+  await deleteAuthGitSecret({
+    provider: target.provider,
+    host: target.host,
+    scope_kind: target.scope_kind || "pr_publish",
   });
 }
 
@@ -331,10 +331,10 @@ function normalizeMember(raw: RawMemberRecord): ProjectMemberSummary | null {
 }
 
 export async function listProjectMembers(): Promise<ProjectMemberSummary[]> {
-  const data = await deskFetch<ProjectMemberListResponse | RawMemberRecord[] | undefined>(
-    "/api/auth/members",
-    { method: "GET" },
-  );
+  const data = (await listAuthMembers()) as
+    | ProjectMemberListResponse
+    | RawMemberRecord[]
+    | undefined;
   const rawList = Array.isArray(data) ? data : (data?.members ?? []);
   return rawList
     .map(normalizeMember)
@@ -345,17 +345,12 @@ export async function upsertProjectMember(
   actorId: string,
   role: ProjectMemberRole,
 ): Promise<void> {
-  await deskFetch<void>("/api/auth/members", {
-    method: "POST",
-    json: {
-      actor_id: actorId.trim(),
-      role,
-    },
+  await upsertAuthMember({
+    actor_id: actorId.trim(),
+    role,
   });
 }
 
 export async function deleteProjectMember(actorId: string): Promise<void> {
-  await deskFetch<void>(`/api/auth/members/${encodeURIComponent(actorId.trim())}`, {
-    method: "DELETE",
-  });
+  await deleteAuthMember(encodeURIComponent(actorId.trim()));
 }

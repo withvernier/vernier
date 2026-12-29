@@ -1,4 +1,5 @@
-import { deskFetch, deskFetchText } from "@/api/mutator";
+import { listReviewArtifacts } from "@/api/generated/desk";
+import { deskFetchText } from "@/api/mutator";
 
 export type ReviewArtifactKind =
   | "screenshot"
@@ -40,10 +41,13 @@ export async function getReviewArtifacts(
   requestId: number,
   options?: RequestInit,
 ): Promise<ReviewArtifactsResponse> {
-  return deskFetch<ReviewArtifactsResponse>(
-    `/api/review-artifacts?request_id=${encodeURIComponent(String(requestId))}`,
+  const data = await listReviewArtifacts(
+    { request_id: String(requestId) },
     options,
   );
+  return {
+    artifacts: (data.artifacts ?? []) as ReviewArtifact[],
+  };
 }
 
 export async function getReviewArtifactContent(

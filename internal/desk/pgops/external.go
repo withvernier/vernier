@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/netip"
 	"net/url"
 	"regexp"
@@ -281,7 +281,7 @@ func ConnectExternalPool(ctx context.Context, opts ExternalDBOptions) (*pgxpool.
 		return nil, 0, err
 	}
 	sanitized := SanitizeDSN(opts.DatabaseURL)
-	log.Printf("PostgreSQL runtime: external (%s, max_conns=%d)", sanitized, cfg.MaxConns)
+	slog.Info(fmt.Sprintf("PostgreSQL runtime: external (%s, max_conns=%d)", sanitized, cfg.MaxConns))
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, 0, fmt.Errorf("подключение к внешнему PostgreSQL (%s): %s", sanitized, SanitizeLogMessage(err.Error(), opts.DatabaseURL))

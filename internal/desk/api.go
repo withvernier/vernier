@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -32,6 +33,7 @@ import (
 	"vernier/internal/desk/transaction"
 	"vernier/internal/desk/workspace"
 	"vernier/internal/gitcheck"
+	"vernier/internal/plugins"
 	"vernier/internal/schedule"
 	"vernier/pkg/pluginapi"
 )
@@ -130,7 +132,8 @@ func registerCoreFeatureRoutes(reg *RouteRegistry) {
 			return a.workspace.Execute(ctx, project, repo, in)
 		})
 	})
-	reg.MustRegisterMux("review-artifacts", registerReviewArtifactsMux)
+	reg.MustRegisterAPI("review-artifacts", registerReviewArtifactsAPI)
+	reg.MustRegisterMux("review-artifacts-content", registerReviewArtifactsMux)
 	reg.MustRegisterMux("backup", registerBackupMux)
 }
 
@@ -170,11 +173,12 @@ func reviewArtifacts(a *App) *artifacts.Service {
 	return &artifacts.Service{DB: a.db}
 }
 
+func registerReviewArtifactsAPI(api huma.API, a *App) {
+	artifacts.RegisterAPI(api, func() *artifacts.Service { return reviewArtifacts(a) })
+}
+
 func registerReviewArtifactsMux(mux *http.ServeMux, a *App) {
-	service := reviewArtifacts(a)
-	mux.HandleFunc("POST /api/review-artifacts", service.Create)
-	mux.HandleFunc("GET /api/review-artifacts", service.List)
-	mux.HandleFunc("GET /api/review-artifacts/{id}/content", service.Content)
+	mux.HandleFunc("GET /api/review-artifacts/{id}/content", reviewArtifacts(a).Content)
 }
 
 func isReviewArtifactContentPath(path string) bool { return artifacts.IsContentPath(path) }
@@ -398,8 +402,8 @@ func registerHunkNotesAPI(a *App, api huma.API) {
 		},
 	})
 }
-func mountPluginsMux(mux *http.ServeMux, a *App) {
-	plugindesk.MountMux(mux, func() (*plugindesk.Runtime, error) { return pluginsFor(a) })
+func mountPluginsAPI(api huma.API, a *App) {
+	plugindesk.RegisterAPI(api, func() (*plugindesk.Runtime, error) { return pluginsFor(a) })
 }
 
 type appTelegramActions struct {
@@ -570,7 +574,10 @@ func pushTelegramActionCards(ctx context.Context, a *App, cards []coordination.C
 	}
 	for _, c := range cards {
 		if c.ID > 0 && c.Status == "pending" && !strings.EqualFold(strings.TrimSpace(c.Confidentiality), "private") {
-			_ = rt.TelegramBridge().NotifyActionCard(ctx, plugindesk.TelegramActionCard{ID: c.ID, Kind: c.Kind, RiskLevel: c.RiskLevel, TaskKey: c.TaskKey, Part: c.PartKey, Title: c.Title, Summary: c.Summary, Confidentiality: c.Confidentiality}, "live")
+			if err := rt.TelegramBridge().NotifyActionCard(ctx, plugindesk.TelegramActionCard{ID: c.ID, Kind: c.Kind, RiskLevel: c.RiskLevel, TaskKey: c.TaskKey, Part: c.PartKey, Title: c.Title, Summary: c.Summary, Confidentiality: c.Confidentiality}, "live"); err != nil && !errors.Is(ctx.Err(), context.Canceled) {
+				safeErr, _ := plugins.SanitizeEgressText(err.Error())
+				slog.Warn(fmt.Sprintf("desk: telegram notify action card failed (card=%d kind=%s task=%s part=%s): %s", c.ID, c.Kind, c.TaskKey, c.PartKey, safeErr))
+			}
 		}
 	}
 }

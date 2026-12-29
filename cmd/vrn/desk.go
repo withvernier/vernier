@@ -39,7 +39,7 @@ var (
 )
 
 func resolveDeskBinary() (string, error) {
-	if explicit := strings.TrimSpace(os.Getenv("VRN_DESK_BIN")); explicit != "" {
+	if explicit := resolveCLIRuntimeConfig(nil).DeskBin; explicit != "" {
 		if st, err := os.Stat(explicit); err == nil && !st.IsDir() {
 			return explicit, nil
 		}
@@ -307,7 +307,7 @@ func runDeskRestart(ctx context.Context, port int, args []string, out io.Writer)
 }
 
 func deskLogFilePath(port int) string {
-	dir := strings.TrimSpace(os.Getenv("VRN_DATA_DIR"))
+	dir := resolveCLIRuntimeConfig(nil).DataDir
 	if dir == "" {
 		if home, err := os.UserHomeDir(); err == nil && home != "" {
 			dir = filepath.Join(home, ".vernier")
@@ -397,7 +397,7 @@ func loadOperatorTokenCandidates(port int, dataDir string) []string {
 	if dir := strings.TrimSpace(dataDir); dir != "" {
 		paths = append(paths, filepath.Join(dir, "operator.token"))
 	}
-	if dir := strings.TrimSpace(os.Getenv("VRN_DATA_DIR")); dir != "" {
+	if dir := resolveCLIRuntimeConfig(nil).DataDir; dir != "" {
 		paths = append(paths, filepath.Join(dir, "operator.token"))
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {

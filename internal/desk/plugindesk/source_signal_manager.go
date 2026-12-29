@@ -5,7 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"maps"
 	"net"
 	"net/url"
@@ -241,7 +241,7 @@ func (p *SourceSignalPoller) Start(ctx context.Context) {
 		for backoff := p.opts.PollInterval; lifeCtx.Err() == nil; {
 			wait, nextBackoff := p.opts.PollInterval, p.opts.PollInterval
 			if _, err := p.PollOnce(lifeCtx); err != nil && lifeCtx.Err() == nil {
-				log.Printf("source signal poller [%s]: poll failed: %s", p.plugin.PluginID, p.Stats().LastError)
+				slog.Warn(fmt.Sprintf("source signal poller [%s]: poll failed: %s", p.plugin.PluginID, p.Stats().LastError))
 				wait, nextBackoff = backoff, min(backoff*2, p.opts.MaxBackoff)
 			}
 			backoff = nextBackoff

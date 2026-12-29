@@ -146,15 +146,7 @@ type FrictionMuxDeps struct {
 
 // RegisterFrictionMux mounts the agent and coordinator friction HTTP routes.
 func RegisterFrictionMux(mux *http.ServeMux, deps FrictionMuxDeps) {
-	var db dbgen.DBTX
-	if deps.Metrics != nil {
-		db = deps.Metrics.DB
-	}
-	handler := &observability.FrictionHandler{
-		Metrics:    deps.Metrics,
-		CheckTaint: (Friction{ResolveTask: deps.ResolveTask, DB: db}).CheckTaint,
-		Publish:    deps.Publish,
-	}
+	handler := newFrictionHandler(deps)
 	mux.HandleFunc("POST /api/agent/friction", handler.Submit)
 	mux.HandleFunc("GET /api/agent/friction", handler.List)
 	mux.HandleFunc("GET /api/coordinator/friction", handler.List)

@@ -5,8 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
-	"os"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -14,6 +13,7 @@ import (
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/merge"
 	"vernier/internal/gitcheck"
+	"vernier/internal/runtimeconfig"
 )
 
 const (
@@ -44,7 +44,7 @@ func (a *Service) finalizeMergedRepo(ctx context.Context, repo gitcheck.Reposito
 		})
 	}
 	if err != nil {
-		log.Printf("Ожидается сверка Git %s: %T", label, err)
+		slog.Warn(fmt.Sprintf("Ожидается сверка Git %s: %T", label, err))
 	}
 	if rev <= 0 && a.DB != nil {
 		if curRev, revErr := dbgen.New(a.DB).GetDeskRev(postCtx); revErr == nil {
@@ -64,13 +64,13 @@ func (a *Service) notifyMergeCompleted(_ context.Context, repo gitcheck.Reposito
 	select {
 	case mergeNotifySem <- struct{}{}:
 	default:
-		log.Printf("merge completed notify (%d requests): skipped (outbound queue busy)", len(reqCopy))
+		slog.Warn(fmt.Sprintf("merge completed notify (%d requests): skipped (outbound queue busy)", len(reqCopy)))
 		return
 	}
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				log.Printf("merge completed notify panic: %v", r)
+				slog.Error(fmt.Sprintf("merge completed notify panic: %v", r))
 			}
 			<-mergeNotifySem
 		}()
@@ -103,7 +103,7 @@ func (a *Service) resolveMergedEventMetadata(ctx context.Context, requests []int
 	q := dbgen.New(a.DB)
 	raw, err := q.DecisionsGetBatchSnapshot(ctx, requests)
 	if err != nil {
-		log.Printf("Не удалось получить список задач после слияния: %v", err)
+		slog.Warn(fmt.Sprintf("Не удалось получить список задач после слияния: %v", err))
 		return nil, ""
 	}
 	var snap struct {
@@ -112,7 +112,7 @@ func (a *Service) resolveMergedEventMetadata(ctx context.Context, requests []int
 		} `json:"tasks"`
 	}
 	if err := json.Unmarshal(raw, &snap); err != nil {
-		log.Printf("Не удалось разобрать список задач после слияния: %v", err)
+		slog.Warn(fmt.Sprintf("Не удалось разобрать список задач после слияния: %v", err))
 		return nil, ""
 	}
 	taskKeys := make([]string, 0, len(snap.Tasks))
@@ -147,7 +147,7 @@ func (a *Service) observeMergedRepoDetached(ctx context.Context, repo gitcheck.R
 	postCtx, cancel := postMergeContext(ctx)
 	defer cancel()
 	if err := a.observeGitRepo(postCtx, repo); err != nil {
-		log.Printf("Ожидается сверка Git %s: %T", label, err)
+		slog.Warn(fmt.Sprintf("Ожидается сверка Git %s: %T", label, err))
 	}
 }
 
@@ -185,7 +185,7 @@ func (a *Service) recordReviewedMerge(ctx context.Context, repo gitcheck.Reposit
 		TaskID:     taskArg,
 		RequestID:  reqArg,
 	}); logErr != nil {
-		log.Printf("Не удалось записать harness_merge_log: %v", logErr)
+		slog.Warn(fmt.Sprintf("Не удалось записать harness_merge_log: %v", logErr))
 	}
 	return appliedSHA
 }
@@ -203,21 +203,25 @@ func (a *Service) recordRevertCommit(ctx context.Context, repo gitcheck.Reposito
 		SourceSha:  "",
 		MergeKind:  "three_way",
 	}); logErr != nil {
-		log.Printf("Не удалось записать revert в harness_merge_log: %v", logErr)
+		slog.Warn(fmt.Sprintf("Не удалось записать revert в harness_merge_log: %v", logErr))
 	}
 }
 
 func pushOnMergeIfEnabled(ctx context.Context, repoPath, target string) string {
-	if os.Getenv("VRN_GIT_PUSH_ON_MERGE") != "1" {
+	gitCfg := effectiveGitConfig()
+	if !runtimeconfig.BoolValue(gitCfg.PushOnMerge, false) {
 		return ""
 	}
 	target = strings.TrimSpace(target)
 	if strings.TrimSpace(repoPath) == "" || target == "" {
 		return ""
 	}
-	remote := configuredIntegrationRemote()
+	remote := strings.TrimSpace(gitCfg.Remote)
+	if remote == "" {
+		remote = "origin"
+	}
 	if pushErr := runBestEffortRemoteGit(ctx, repoPath, "push", "--", remote, target); pushErr != nil {
-		log.Printf("git push %s %s после слияния не выполнен: %v", remote, target, pushErr)
+		slog.Warn(fmt.Sprintf("git push %s %s после слияния не выполнен: %v", remote, target, pushErr))
 		return fmt.Sprintf("Не удалось выполнить git push %s %s: %v", remote, target, pushErr)
 	}
 	return ""

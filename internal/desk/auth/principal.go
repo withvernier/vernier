@@ -7,7 +7,8 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
-	"log"
+	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -66,12 +67,12 @@ func (a *Credentials) EnsureAuth(root string) {
 			if tok, err := loadOrCreateTokenFile(filepath.Join(root, OperatorTokenFileName)); err == nil {
 				a.operatorToken = tok
 			} else {
-				log.Printf("auth: failed to load or persist %s: %v", OperatorTokenFileName, err)
+				slog.Warn(fmt.Sprintf("auth: failed to load or persist %s: %v", OperatorTokenFileName, err))
 			}
 			if tok, err := loadOrCreateTokenFile(filepath.Join(root, connectorTokenFileName)); err == nil {
 				a.connectorToken = tok
 			} else {
-				log.Printf("auth: failed to load or persist %s: %v", connectorTokenFileName, err)
+				slog.Warn(fmt.Sprintf("auth: failed to load or persist %s: %v", connectorTokenFileName, err))
 			}
 		}
 		if envAgent := strings.TrimSpace(os.Getenv(AgentTokenEnvVar)); envAgent != "" {
@@ -80,7 +81,7 @@ func (a *Credentials) EnsureAuth(root string) {
 			if tok, err := loadOrCreateTokenFile(filepath.Join(root, AgentTokenFileName)); err == nil {
 				a.agentToken = tok
 			} else {
-				log.Printf("auth: failed to load or persist %s: %v", AgentTokenFileName, err)
+				slog.Warn(fmt.Sprintf("auth: failed to load or persist %s: %v", AgentTokenFileName, err))
 			}
 		}
 		if a.operatorToken == "" {
@@ -269,7 +270,7 @@ func (a *Credentials) resolveBearerPrincipal(r *http.Request) (deskkit.Principal
 	if store := a.IdentityStore(); store != nil && IsScopedAPIToken(tok) {
 		p, found, err := store.ResolveAPIToken(r.Context(), tok, r.Method, r.URL.Path)
 		if err != nil {
-			log.Printf("auth: failed to resolve api token: %v", err)
+			slog.Warn(fmt.Sprintf("auth: failed to resolve api token: %v", err))
 		} else if found {
 			return p, true
 		}
@@ -309,7 +310,7 @@ func (a *Credentials) resolveUserSessionPrincipal(r *http.Request, path string) 
 	}
 	p, found, err := store.ResolveSession(r.Context(), c.Value)
 	if err != nil {
-		log.Printf("auth: failed to resolve user session: %v", err)
+		slog.Warn(fmt.Sprintf("auth: failed to resolve user session: %v", err))
 		return deskkit.Principal{}, false
 	}
 	if !found {

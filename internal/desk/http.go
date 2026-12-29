@@ -23,11 +23,13 @@ import (
 	"vernier/internal/desk/knowledge"
 	"vernier/internal/desk/orchestration/branches"
 	"vernier/internal/desk/orchestration/coordination"
+	"vernier/internal/desk/pgops"
 	"vernier/internal/desk/plugindesk"
 	"vernier/internal/desk/routes"
 	"vernier/internal/desk/runtime"
 	"vernier/internal/desk/transaction"
 	"vernier/internal/desk/workspace"
+	"vernier/internal/runtimeconfig"
 )
 
 //go:embed ui
@@ -225,11 +227,23 @@ func publishChangeResult(ctx context.Context, a *App, c Command, result *transac
 		a.notifier.Notify(*event)
 	}
 	notifyTelegramBridge(a, event)
-	if (c.Action == "approve" || c.Action == "decide_batch") && a.db != nil && len(a.repos) > 0 && ctx.Err() == nil && os.Getenv("VRN_GIT_AUTO_FETCH") != "1" {
+	if (c.Action == "approve" || c.Action == "decide_batch") && a.db != nil && len(a.repos) > 0 && ctx.Err() == nil && !runtimeconfig.BoolValue(effectiveDeskGitConfig().AutoFetch, false) {
 		obsCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
-		_ = a.mergeService().ObserveGit(obsCtx)
+		if err := a.mergeService().ObserveGit(obsCtx); err != nil && ctx.Err() == nil {
+			pgops.LogNonFatalErrf(err, "observe git (action=%s rev=%d task=%s request=%d)", c.Action, nextRev, result.Task, result.Request)
+		}
 	}
+}
+
+func effectiveDeskGitConfig() runtimeconfig.Git {
+	if snap := runtimeconfig.CurrentSnapshot(); snap != nil {
+		return snap.Config.Git
+	}
+	if snap, err := runtimeconfig.LoadSnapshot(runtimeconfig.LoadOptions{}); err == nil && snap != nil {
+		return snap.Config.Git
+	}
+	return runtimeconfig.Git{}
 }
 
 func hasActiveTelegramBridge(a *App) bool {
@@ -284,9 +298,9 @@ func (a *App) Handler(host string) http.Handler {
 	credentials(a)
 	reg := newDeskRouteRegistry()
 	reg.MustRegisterAPI("actionability", registerActionabilityAPI)
-	reg.MustRegisterMux("signals", registerSignalsMux)
-	reg.MustRegisterMux("shared-context", registerSharedContextMux)
-	reg.MustRegisterMux("plugins", mountPluginsMux)
+	reg.MustRegisterAPI("signals", registerSignalsAPI)
+	reg.MustRegisterAPI("shared-context", registerSharedContextAPI)
+	reg.MustRegisterAPI("plugins", mountPluginsAPI)
 	r := chi.NewRouter()
 	r.Use(securityMiddleware(a, host, reg))
 	r.Use(a.coordination().OperatorLocaleMiddleware)
@@ -305,7 +319,6 @@ func (a *App) Handler(host string) http.Handler {
 	r.Get("/files/{id}/{name}", reviewArtifacts(a).PDF)
 	r.Get("/api/events", func(w http.ResponseWriter, r *http.Request) { handleEvents(a, w, r) })
 	r.Get("/api/coordinator/chief/stream", a.coordination().HandleCoordinatorChiefStream)
-	r.Post("/api/rag/models/pull", handleRAGPullModel(a))
 	mcpH := mcpHandler(a)
 	r.Method(http.MethodPost, "/mcp", mcpH)
 	r.Method(http.MethodGet, "/mcp", mcpH)

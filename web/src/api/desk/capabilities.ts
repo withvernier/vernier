@@ -2,10 +2,10 @@ import { useQuery } from "@tanstack/react-query";
 import * as React from "react";
 import { subscribeWithSelector } from "zustand/middleware";
 import { createStore } from "zustand/vanilla";
-import { getCapabilities } from "@/api/generated/desk";
+import { getAuthMe, getCapabilities } from "@/api/generated/desk";
 import type { CapabilitiesResponse } from "@/api/generated/model/capabilitiesResponse";
 import { setRemoteServerMode } from "./auth-session";
-import { deskFetch, getDeskApiError } from "./http-helpers";
+import { getDeskApiError } from "./http-helpers";
 
 export interface AuthProviderInfo {
   id: string;
@@ -290,9 +290,7 @@ export async function fetchServerCapabilities(): Promise<ServerCapabilities> {
 
 export async function fetchCurrentUser(): Promise<CurrentUser | null> {
   try {
-    const raw = await deskFetch<Partial<CurrentUser>>("/api/auth/me", {
-      method: "GET",
-    });
+    const raw = (await getAuthMe()) as Partial<CurrentUser>;
     const user = normalizeCurrentUser(raw);
     setCurrentUserSnapshot(user);
     return user;

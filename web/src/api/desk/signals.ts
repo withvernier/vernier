@@ -1,43 +1,67 @@
-import { z } from "zod";
-import { deskFetch } from "./http-helpers";
+import {
+  listSignalRevisions as listSignalRevisionsApi,
+  listSignals as listSignalsApi,
+} from "@/api/generated/desk";
+import type { DeskSignalRevision, SignalV1, SignalV1Author } from "@/api/generated/model";
 
-const signalRevisionSchema = z.object({
-  connection_id: z.string(),
-  envelope: z.object({
-    schema: z.literal("signal.v1"),
-    op: z.enum(["observe", "withdraw"]),
-    item: z.string(),
-    revision: z.string(),
-    replaces: z.string(),
-    thread: z.string().optional(),
-    title: z.string().optional(),
-    text: z.string().optional(),
-    author: z.object({
-      label: z.string(),
-      kind: z.enum(["human", "external_ai", "unknown"]).optional(),
-    }).optional(),
-    path: z.string().optional(),
-  }),
-  delivered_by: z.enum(["bound_connection", "assistant_relay"]),
-  integrity: z.string(),
-  confidentiality: z.string(),
-  content_sha256: z.string(),
-  valid_from: z.string(),
-  recorded_at: z.string(),
-  valid_to: z.string().optional(),
-  superseded_at: z.string().optional(),
-  invalidated_at: z.string().optional(),
-  stale_input: z.boolean(),
-});
+export type SignalAuthorKind = "human" | "external_ai" | "unknown";
+export type SignalDeliveredBy = "bound_connection" | "assistant_relay";
+export type SignalOp = "observe" | "withdraw";
 
-const signalsResponseSchema = z.object({ signals: z.array(signalRevisionSchema) });
-const revisionsResponseSchema = z.object({ revisions: z.array(signalRevisionSchema) });
+export type SignalRevision = Omit<DeskSignalRevision, "envelope" | "delivered_by"> & {
+  envelope: Omit<SignalV1, "schema" | "op" | "author"> & {
+    schema: "signal.v1";
+    op: SignalOp;
+    author?: Omit<SignalV1Author, "kind"> & {
+      kind?: SignalAuthorKind;
+    };
+  };
+  delivered_by: SignalDeliveredBy;
+};
 
-export type SignalRevision = z.infer<typeof signalRevisionSchema>;
+function normalizeSignalRevision(raw: DeskSignalRevision): SignalRevision {
+  if (
+    !raw ||
+    typeof raw !== "object" ||
+    typeof raw.connection_id !== "string" ||
+    !raw.envelope ||
+    typeof raw.envelope !== "object" ||
+    typeof raw.envelope.item !== "string" ||
+    typeof raw.envelope.revision !== "string"
+  ) {
+    throw new Error("Invalid signal revision payload");
+  }
+  const op: SignalOp = raw.envelope.op === "withdraw" ? "withdraw" : "observe";
+  const deliveredBy: SignalDeliveredBy =
+    raw.delivered_by === "assistant_relay" ? "assistant_relay" : "bound_connection";
+  const rawKind = raw.envelope.author?.kind;
+  const authorKind: SignalAuthorKind | undefined =
+    rawKind === "human" || rawKind === "external_ai" || rawKind === "unknown"
+      ? rawKind
+      : undefined;
+  return {
+    ...raw,
+    delivered_by: deliveredBy,
+    envelope: {
+      ...raw.envelope,
+      schema: "signal.v1",
+      op,
+      author: raw.envelope.author
+        ? { ...raw.envelope.author, kind: authorKind }
+        : undefined,
+    },
+  };
+}
 
 export async function listSignals(signal?: AbortSignal): Promise<SignalRevision[]> {
-  const response = await deskFetch<unknown>("/api/signals", { cache: "no-store", signal });
-  return signalsResponseSchema.parse(response).signals;
+  const response = await listSignalsApi(undefined, {
+    cache: "no-store",
+    credentials: "same-origin",
+    signal,
+  });
+  return Array.isArray(response?.signals)
+    ? response.signals.map(normalizeSignalRevision)
+    : [];
 }
 
 export async function listSignalRevisions(
@@ -49,10 +73,12 @@ export async function listSignalRevisions(
   if (item === "." || item === "..") {
     throw new Error("Signal item cannot be represented in the revision history URL");
   }
-  const response = await deskFetch<unknown>(`/api/signals/${encodeURIComponent(item)}/revisions`, {
-    cache: "no-store",
-    query: { connection_id: connectionId },
-    signal,
-  });
-  return revisionsResponseSchema.parse(response).revisions;
+  const response = await listSignalRevisionsApi(
+    encodeURIComponent(item),
+    { connection_id: connectionId },
+    { cache: "no-store", credentials: "same-origin", signal },
+  );
+  return Array.isArray(response?.revisions)
+    ? response.revisions.map(normalizeSignalRevision)
+    : [];
 }

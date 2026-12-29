@@ -5,11 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"math/rand/v2"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/cenkalti/backoff/v5"
 )
 
 const (
@@ -17,6 +18,8 @@ const (
 	defaultRemoteRetryMaxBackoff  = 5 * time.Second
 	defaultRetryAfterCap          = 10 * time.Second
 )
+
+var errRetryableHTTPStatus = errors.New("deskclient: retryable remote HTTP status")
 
 // RemoteRetryBaseBackoffFunc returns the base backoff for remote idempotent retries.
 var RemoteRetryBaseBackoffFunc = func() time.Duration {
@@ -108,71 +111,68 @@ func parseRetryAfter(val string, now time.Time) (time.Duration, bool) {
 	return 0, false
 }
 
-// backoffWithJitter computes an exponential backoff with random jitter in [0.5*base, base].
+func newExponentialBackOff(base, maxDelay time.Duration) *backoff.ExponentialBackOff {
+	if maxDelay < base {
+		maxDelay = base
+	}
+	exp := backoff.NewExponentialBackOff()
+	exp.InitialInterval = base
+	exp.MaxInterval = maxDelay
+	exp.Multiplier = 2
+	exp.RandomizationFactor = 0.5
+	exp.Reset()
+	return exp
+}
+
+// backoffWithJitter computes an exponential backoff with random jitter bounded by maxDelay.
 func backoffWithJitter(attempt int, base, maxDelay time.Duration) time.Duration {
 	if base <= 0 {
 		return 0
 	}
-	if maxDelay < base {
-		maxDelay = base
+	capDelay := max(maxDelay, base)
+	exp := newExponentialBackOff(base, capDelay)
+	steps := min(max(attempt, 0), 64)
+	var delay time.Duration
+	for i := 0; i <= steps; i++ {
+		delay = exp.NextBackOff()
 	}
-	delay := base
-	for i := 0; i < attempt; i++ {
-		if delay >= maxDelay/2 {
-			delay = maxDelay
-			break
-		}
-		delay *= 2
-	}
-	if delay > maxDelay {
-		delay = maxDelay
-	}
-	half := delay / 2
-	if half <= 0 {
-		return delay
-	}
-	return half + time.Duration(rand.Int64N(int64(half)+1))
+	return min(delay, capDelay)
 }
 
 func (c *Client) doDeskRemote(ctx context.Context, method, rawPath string, data []byte, bearer string) (*http.Response, error) {
-	res, err := c.DoDeskOnce(ctx, method, rawPath, data, bearer)
 	retryableMethod := isRetryableMethod(method)
 	idempotentPost := !retryableMethod && isIdempotentPost(method, data)
 	if !retryableMethod && !idempotentPost {
-		return res, err
+		return c.DoDeskOnce(ctx, method, rawPath, data, bearer)
 	}
-	maxRetries := RemoteRetryMaxAttemptsFunc()
-	if maxRetries < 0 {
-		maxRetries = 0
+	maxTries := max(RemoteRetryMaxAttemptsFunc(), 0) + 1
+	var bo backoff.BackOff = &backoff.ZeroBackOff{}
+	if baseBackoff := RemoteRetryBaseBackoffFunc(); baseBackoff > 0 {
+		bo = newExponentialBackOff(baseBackoff, defaultRemoteRetryMaxBackoff)
 	}
-	baseBackoff := RemoteRetryBaseBackoffFunc()
-	for attempt := 0; attempt < maxRetries; attempt++ {
-		if err == nil {
-			if retryableMethod && !isRetryableStatus(res.StatusCode) {
-				return res, nil
-			}
-			if idempotentPost && !isRetryablePostStatus(res.StatusCode) {
-				return res, nil
-			}
-		} else {
+	attempt := 0
+	return backoff.Retry(ctx, func() (*http.Response, error) {
+		attempt++
+		resp, err := c.DoDeskOnce(ctx, method, rawPath, data, bearer)
+		if err != nil {
 			if !retryableMethod || ctx.Err() != nil || !isRemoteRetryableError(err) {
-				return nil, err
+				return nil, backoff.Permanent(err)
 			}
+			return nil, err
 		}
-		delay := backoffWithJitter(attempt, baseBackoff, defaultRemoteRetryMaxBackoff)
-		if err == nil && res != nil {
-			if ra, ok := parseRetryAfter(res.Header.Get("Retry-After"), time.Now()); ok {
-				delay = ra
-			}
-			_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
-			_ = res.Body.Close()
+		retryableStatus := (retryableMethod && isRetryableStatus(resp.StatusCode)) ||
+			(idempotentPost && isRetryablePostStatus(resp.StatusCode))
+		if !retryableStatus || attempt >= maxTries {
+			return resp, nil
 		}
-		if sleepErr := SleepWithContext(ctx, delay); sleepErr != nil {
-			return nil, sleepErr
+		retryAfter, hasRetryAfter := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		if hasRetryAfter {
+			return nil, &backoff.RetryAfterError{Duration: retryAfter}
 		}
-		res, err = c.DoDeskOnce(ctx, method, rawPath, data, bearer)
-	}
-	return res, err
+		return nil, errRetryableHTTPStatus
+	}, backoff.WithBackOff(bo), backoff.WithMaxTries(uint(maxTries)), backoff.WithMaxElapsedTime(0))
 }
 
 func isRemoteRetryableError(err error) bool {

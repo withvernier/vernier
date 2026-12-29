@@ -2,8 +2,9 @@ package auth
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"mime"
 	"net/http"
 	"net/url"
@@ -46,15 +47,24 @@ type CreateTokenRequest struct {
 	ExpiresInDays int        `json:"expires_in_days,omitempty"`
 }
 
+// RegisterAuthOAuthMux mounts non-JSON browser redirect and form-encoded OAuth/session
+// handlers onto mux. JSON CRUD routes are mounted on Huma v2 via RegisterAuthAPI.
+func RegisterAuthOAuthMux(mux *http.ServeMux, creds *Credentials) {
+	if mux == nil || creds == nil {
+		return
+	}
+	mux.HandleFunc("GET /api/auth/login/{provider}", creds.HandleOAuthLogin)
+	mux.HandleFunc("GET /api/auth/callback/{provider}", creds.HandleOAuthCallback)
+	mux.HandleFunc("POST /api/auth/session", creds.handleSessionExchange)
+}
+
 // RegisterAuthMux mounts /api/auth/* HTTP handlers onto mux.
 func RegisterAuthMux(mux *http.ServeMux, creds *Credentials) {
 	if mux == nil || creds == nil {
 		return
 	}
 	mux.HandleFunc("GET /api/auth/me", creds.HandleAuthMe)
-	mux.HandleFunc("GET /api/auth/login/{provider}", creds.HandleOAuthLogin)
-	mux.HandleFunc("GET /api/auth/callback/{provider}", creds.HandleOAuthCallback)
-	mux.HandleFunc("POST /api/auth/session", creds.handleSessionExchange)
+	RegisterAuthOAuthMux(mux, creds)
 	mux.HandleFunc("POST /api/auth/logout", creds.HandleAuthLogout)
 	mux.HandleFunc("GET /api/auth/tokens", creds.HandleListTokens)
 	mux.HandleFunc("POST /api/auth/tokens", creds.HandleCreateToken)
@@ -379,7 +389,7 @@ func (a *Credentials) HandleAuthLogout(w http.ResponseWriter, r *http.Request) {
 	if store := a.IdentityStore(); store != nil {
 		if c, err := r.Cookie(UserSessionCookieName); err == nil && strings.TrimSpace(c.Value) != "" {
 			if err := store.RevokeSession(r.Context(), c.Value); err != nil {
-				log.Printf("auth: failed to revoke user session: %v", err)
+				slog.Warn(fmt.Sprintf("auth: failed to revoke user session: %v", err))
 			}
 		}
 		actorID := p.CommandActor()

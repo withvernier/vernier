@@ -9,7 +9,7 @@ import (
 	"os"
 	"strings"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 
 	"vernier/internal/agentcli/contextdelta"
 	"vernier/internal/agentcli/delivery"

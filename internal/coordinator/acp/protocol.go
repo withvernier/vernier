@@ -8,7 +8,9 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
+	"sync/atomic"
 )
 
 const (
@@ -297,25 +299,28 @@ type PermissionResponse struct {
 
 // SelectedPermission constructs a PermissionResponse selecting a specific option ID.
 func SelectedPermission(optionID string) PermissionResponse {
-	return PermissionResponse{
-		Outcome: PermissionOutcome{
-			Outcome:  PermissionOutcomeSelected,
-			OptionID: optionID,
-		},
-	}
+	return PermissionResponse{Outcome: PermissionOutcome{Outcome: PermissionOutcomeSelected, OptionID: optionID}}
 }
 
 // CancelledPermission constructs a fail-closed cancelled PermissionResponse.
 func CancelledPermission() PermissionResponse {
-	return PermissionResponse{
-		Outcome: PermissionOutcome{
-			Outcome: PermissionOutcomeCancelled,
-		},
-	}
+	return PermissionResponse{Outcome: PermissionOutcome{Outcome: PermissionOutcomeCancelled}}
 }
 
 // TrustedMCPOriginsEnvVar names the comma-separated allowlist of trusted HTTPS MCP origins.
 const TrustedMCPOriginsEnvVar = "VRN_TRUSTED_MCP_ORIGINS"
+
+var defaultTrustedMCPOrigins atomic.Pointer[[]string]
+
+// SetDefaultTrustedMCPOrigins sets process-wide trusted HTTPS MCP origins resolved via DI (ADR-0065).
+func SetDefaultTrustedMCPOrigins(origins []string) {
+	if len(origins) == 0 {
+		defaultTrustedMCPOrigins.Store(nil)
+		return
+	}
+	cloned := slices.Clone(origins)
+	defaultTrustedMCPOrigins.Store(&cloned)
+}
 
 // MCPValidationOptions configures non-loopback trusted HTTPS MCP origins for INV-005.
 type MCPValidationOptions struct {
@@ -324,12 +329,8 @@ type MCPValidationOptions struct {
 
 // ParseTrustedMCPOrigins parses a comma-separated list of HTTPS MCP origins.
 func ParseTrustedMCPOrigins(raw string) []string {
-	if strings.TrimSpace(raw) == "" {
-		return nil
-	}
-	parts := strings.Split(raw, ",")
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
+	var out []string
+	for p := range strings.SplitSeq(raw, ",") {
 		if trimmed := strings.TrimSpace(p); trimmed != "" {
 			out = append(out, trimmed)
 		}
@@ -337,9 +338,18 @@ func ParseTrustedMCPOrigins(raw string) []string {
 	return out
 }
 
-// TrustedMCPOriginsFromEnv reads VRN_TRUSTED_MCP_ORIGINS from the process environment.
-func TrustedMCPOriginsFromEnv() []string {
-	return ParseTrustedMCPOrigins(os.Getenv(TrustedMCPOriginsEnvVar))
+// TrustedMCPOriginsFromEnv resolves trusted HTTPS MCP origins from DI defaults or VRN_TRUSTED_MCP_ORIGINS.
+func TrustedMCPOriginsFromEnv() []string { return trustedMCPOriginsFromLookup(os.LookupEnv) }
+
+func trustedMCPOriginsFromLookup(lookup func(string) (string, bool)) []string {
+	if configured := defaultTrustedMCPOrigins.Load(); configured != nil {
+		return slices.Clone(*configured)
+	}
+	if lookup == nil {
+		return nil
+	}
+	raw, _ := lookup(TrustedMCPOriginsEnvVar)
+	return ParseTrustedMCPOrigins(raw)
 }
 
 // ValidateReadOnlyMCPServers verifies that every configured MCP server is marked

@@ -5,13 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
@@ -21,7 +20,6 @@ import (
 	"vernier/internal/desk/core/planning"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
-	"vernier/internal/desk/knowledge"
 	"vernier/internal/desk/observability"
 	"vernier/internal/desk/orchestration/coordination"
 	"vernier/internal/desk/orchestration/reports"
@@ -54,11 +52,24 @@ func newDeskRouteRegistry() *RouteRegistry {
 			MinAccess:    routes.AccessAdmin,
 		})
 	}
-	reg.MustRegisterMux("http-registry", func(mux *http.ServeMux, a *App) {
-		mux.HandleFunc("GET "+httpRegistryPath, func(w http.ResponseWriter, r *http.Request) { handleHTTPRegistry(a, w, r) })
+	reg.MustRegisterAPI("http-registry", func(api huma.API, a *App) {
+		routes.RegisterCatalogAPI(api, func() string {
+			if a == nil {
+				return ""
+			}
+			return a.repos[a.project].Path
+		})
 	})
-	reg.MustRegisterMux("auth", func(mux *http.ServeMux, a *App) {
-		auth.RegisterAuthMux(mux, credentials(a))
+	reg.MustRegisterAPI("auth", func(api huma.API, a *App) {
+		auth.RegisterAuthAPI(api, func() *auth.Credentials {
+			if a == nil {
+				return nil
+			}
+			return credentials(a)
+		})
+	})
+	reg.MustRegisterMux("auth-oauth", func(mux *http.ServeMux, a *App) {
+		auth.RegisterAuthOAuthMux(mux, credentials(a))
 	})
 	reg.MustRegisterAPI("run-snapshots", func(api huma.API, a *App) {
 		runtime.RegisterSnapshotsAPI(api, snapshotServiceFor(a))
@@ -125,7 +136,7 @@ func registerMetricsFeatureRoutes(reg *RouteRegistry, isRemote func(context.Cont
 		reports.RegisterTraceImportAPI(api, deps)
 	})
 	reg.MustRegisterMux("optimization-metrics-otel", func(mux *http.ServeMux, a *App) { mux.HandleFunc("GET /api/metrics/otel", reportsFor(a).ExportOTel) })
-	reg.MustRegisterMux("agent-friction", func(mux *http.ServeMux, a *App) {
+	reg.MustRegisterAPI("agent-friction", func(api huma.API, a *App) {
 		deps := reports.FrictionMuxDeps{
 			Metrics:     reportsFor(a).Metrics,
 			ResolveTask: coordination.ResolveChiefTaskID,
@@ -133,7 +144,7 @@ func registerMetricsFeatureRoutes(reg *RouteRegistry, isRemote func(context.Cont
 		if a != nil {
 			deps.Publish = a.stream.Publish
 		}
-		reports.RegisterFrictionMux(mux, deps)
+		reports.RegisterFrictionAPI(api, deps)
 	})
 }
 
@@ -205,35 +216,6 @@ const (
 	signalConnectionPrincipal = "connector:signal:"
 )
 
-func registerSignalsMux(mux *http.ServeMux, a *App) {
-	var store *knowledge.SignalV1Store
-	if a.db != nil {
-		store = knowledge.NewSignalV1Store(a.db)
-	}
-	ingress := knowledge.NewSignalV1Handler(store, func(ctx context.Context, _ string) (knowledge.SignalV1Scope, bool) {
-		p := principalFromContext(ctx)
-		connection, ok := strings.CutPrefix(p.ID, signalConnectionPrincipal)
-		return knowledge.SignalV1Scope{ProjectID: projectIDForIdentity(a), ConnectionID: connection}, p.IsConnector() && ok
-	})
-	mux.HandleFunc("POST "+signalsPath, func(w http.ResponseWriter, r *http.Request) {
-		ingress.ServeHTTP(signalDispatchResponse{ResponseWriter: w, wake: func() { wakeSignalRiver(a) }}, r)
-	})
-	mux.HandleFunc("GET "+signalsPath, func(w http.ResponseWriter, r *http.Request) { readSignals(a, w, r) })
-	mux.HandleFunc("GET "+signalRevisionsPath, func(w http.ResponseWriter, r *http.Request) { readSignals(a, w, r) })
-}
-
-type signalDispatchResponse struct {
-	http.ResponseWriter
-	wake func()
-}
-
-func (w signalDispatchResponse) WriteHeader(status int) {
-	w.ResponseWriter.WriteHeader(status)
-	if status == http.StatusOK {
-		w.wake()
-	}
-}
-
 // Signal delivery accepts connector tokens minted with exactly one project_id
 // and one scope, "signals:connection:<connection_id>". The dedicated scope
 // only grants delivery here. The Signal v1 store checks the live connection.
@@ -263,7 +245,7 @@ func resolveSignalPrincipal(a *App, r *http.Request) (deskkit.Principal, bool) {
 		return deskkit.Principal{}, false
 	}
 	if err := q.IdentityTouchAPIToken(ctx, row.ID); err != nil {
-		log.Printf("auth: failed to touch signal connector token: %v", err)
+		slog.Warn(fmt.Sprintf("auth: failed to touch signal connector token: %v", err))
 	}
 	return deskkit.Principal{Role: RoleConnector, ID: signalConnectionPrincipal + connection, ActorID: row.ActorID}, true
 }
@@ -278,6 +260,13 @@ func signalRevisionACLPath(secure func(http.Handler) http.Handler) func(http.Han
 		secured := secure(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if original, ok := r.Context().Value(signalRequestURLKey{}).(*url.URL); ok {
 				r.URL = original
+			}
+			if r.Method == http.MethodGet {
+				if rest, ok := strings.CutPrefix(r.URL.EscapedPath(), "/api/agent/research/paper/"); ok && strings.Contains(rest, "/") {
+					cloned := *r.URL
+					cloned.RawPath = "/api/agent/research/paper/" + url.PathEscape(strings.TrimPrefix(r.URL.Path, "/api/agent/research/paper/"))
+					r.URL = &cloned
+				}
 			}
 			next.ServeHTTP(w, r)
 		}))
@@ -297,82 +286,6 @@ func signalRevisionACLPath(secure func(http.Handler) http.Handler) func(http.Han
 			secured.ServeHTTP(w, r)
 		})
 	}
-}
-
-type deskSignalRevision struct {
-	ConnectionID    string                `json:"connection_id"`
-	Envelope        knowledge.SignalV1    `json:"envelope"`
-	DeliveredBy     knowledge.DeliveredBy `json:"delivered_by"`
-	Integrity       string                `json:"integrity"`
-	Confidentiality string                `json:"confidentiality"`
-	ContentSHA256   string                `json:"content_sha256"`
-	ValidFrom       time.Time             `json:"valid_from"`
-	RecordedAt      time.Time             `json:"recorded_at"`
-	ValidTo         *time.Time            `json:"valid_to,omitempty"`
-	SupersededAt    *time.Time            `json:"superseded_at,omitempty"`
-	InvalidatedAt   *time.Time            `json:"invalidated_at,omitempty"`
-	StaleInput      bool                  `json:"stale_input"`
-}
-
-func readSignals(a *App, w http.ResponseWriter, r *http.Request) {
-	project := projectIDForIdentity(a)
-	if a.db == nil || project == "" {
-		writeSecurityError(w, r, http.StatusServiceUnavailable, "Signal v1 storage is unavailable.")
-		return
-	}
-	item := r.PathValue("id")
-	query, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil {
-		writeSecurityError(w, r, http.StatusBadRequest, "Invalid query string.")
-		return
-	}
-	if asserted, present := query["project_id"]; present && (len(asserted) != 1 || asserted[0] != project) {
-		writeSecurityError(w, r, http.StatusForbidden, "Requested project does not match this Desk.")
-		return
-	}
-	connection := query.Get("connection_id")
-	if len(query["connection_id"]) > 1 || (item != "" &&
-		(strings.TrimSpace(connection) == "" || strings.TrimSpace(item) == "" || strings.ContainsFunc(item, unicode.IsControl))) {
-		writeSecurityError(w, r, http.StatusBadRequest, "Revision history requires a connection_id and a valid item identifier.")
-		return
-	}
-	rows, err := listDeskSignalRevisions(r.Context(), a, project, connection, item)
-	if err != nil {
-		writeSecurityError(w, r, http.StatusInternalServerError, deskkit.InternalAPIErrorMessage)
-		return
-	}
-	field := "signals"
-	if item != "" {
-		if len(rows) == 0 {
-			writeSecurityError(w, r, http.StatusNotFound, "Signal item was not found.")
-			return
-		}
-		field = "revisions"
-	}
-	deskkit.WriteJSON(w, http.StatusOK, map[string][]deskSignalRevision{field: rows})
-}
-
-func listDeskSignalRevisions(ctx context.Context, a *App, project, connection, item string) ([]deskSignalRevision, error) {
-	rows, err := dbgen.New(a.db).ListDeskSignalRevisions(ctx, dbgen.ListDeskSignalRevisionsParams{
-		Item: item, ProjectID: project, ConnectionID: connection,
-	})
-	if err != nil {
-		return nil, err
-	}
-	revisions := make([]deskSignalRevision, 0, len(rows))
-	for _, row := range rows {
-		var env knowledge.SignalV1
-		if err := json.Unmarshal(row.Envelope, &env); err != nil {
-			return nil, err
-		}
-		revisions = append(revisions, deskSignalRevision{
-			ConnectionID: row.ConnectionID, Envelope: env, DeliveredBy: knowledge.DeliveredBy(row.DeliveredBy),
-			Integrity: row.Integrity, Confidentiality: row.Confidentiality, ContentSHA256: row.ContentSha256,
-			ValidFrom: row.ValidFrom, RecordedAt: row.RecordedAt, ValidTo: row.ValidTo,
-			SupersededAt: row.SupersededAt, InvalidatedAt: row.InvalidatedAt, StaleInput: row.StaleInput,
-		})
-	}
-	return revisions, nil
 }
 
 func handleHTTPRegistry(a *App, w http.ResponseWriter, r *http.Request) {

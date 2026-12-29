@@ -16,7 +16,9 @@ import (
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/merge"
 	"vernier/internal/desk/reviewpolicy"
+	"vernier/internal/desk/runtime"
 	"vernier/internal/gitcheck"
+	"vernier/internal/runtimeconfig"
 )
 
 const (
@@ -102,25 +104,25 @@ func validateRemoteRunRef(runID int64, ref string) error {
 	return nil
 }
 
-func readOnlyRemoteGitEnv() []string {
-	return []string{
-		"PATH=" + os.Getenv("PATH"),
-		"LC_ALL=C",
-		"GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_TERMINAL_PROMPT=0",
-		"GIT_ALLOW_PROTOCOL=",
-		"GIT_NO_LAZY_FETCH=1",
-		"GIT_NO_REPLACE_OBJECTS=1",
-		"GIT_OPTIONAL_LOCKS=0",
+func effectiveRemoteGitConfig() runtimeconfig.Git {
+	if snap := runtimeconfig.CurrentSnapshot(); snap != nil {
+		return snap.Config.Git
 	}
+	if snap, err := runtimeconfig.LoadSnapshot(runtimeconfig.LoadOptions{}); err == nil && snap != nil {
+		return snap.Config.Git
+	}
+	return runtimeconfig.Git{}
+}
+
+func readOnlyRemoteGitEnv() []string {
+	return append(runtime.RunnerGitEnv(), "GIT_ALLOW_PROTOCOL=")
 }
 
 func configuredGitRemote(ctx context.Context, repoPath string) string {
 	if strings.TrimSpace(repoPath) == "" {
 		return ""
 	}
-	remote := strings.TrimSpace(os.Getenv("VRN_GIT_REMOTE"))
+	remote := strings.TrimSpace(effectiveRemoteGitConfig().Remote)
 	if remote == "" {
 		remote = "origin"
 	}
@@ -132,13 +134,7 @@ func configuredGitRemote(ctx context.Context, repoPath string) string {
 		"-c", "core.fsmonitor=false",
 		"config", "--get", "remote."+remote+".url",
 	)
-	cmd.Env = []string{
-		"PATH=" + os.Getenv("PATH"),
-		"LC_ALL=C",
-		"GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_TERMINAL_PROMPT=0",
-	}
+	cmd.Env = runtime.RunnerGitEnv()
 	out, err := cmd.Output()
 	if err != nil || strings.TrimSpace(string(out)) == "" {
 		return ""

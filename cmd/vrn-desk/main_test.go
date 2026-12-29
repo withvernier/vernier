@@ -4,16 +4,25 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"vernier/internal/coordinator"
+	"vernier/internal/coordinator/acp"
 	"vernier/internal/desk"
+	"vernier/internal/desk/plugindesk"
+	"vernier/internal/runtimeconfig"
 )
 
 func TestMain(m *testing.M) {
@@ -469,5 +478,112 @@ func TestOpenProjectConflictEmitsStructuredMarker(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), `"vrn_error":"project_dir_conflict"`) {
 		t.Fatalf("expected structured conflict JSON marker, got %q", out.String())
+	}
+}
+
+func TestResolveServeRuntimeEnvWiringWithoutProcessEnvMutation(t *testing.T) {
+	t.Setenv("VRN_PG_MODE", "")
+	t.Setenv("VRN_TRUSTED_MCP_ORIGINS", "")
+	t.Cleanup(func() {
+		runtimeconfig.SetCurrentSnapshot(nil)
+		acp.SetDefaultTrustedMCPOrigins(nil)
+		coordinator.SetDefaultPromptsDir("")
+		coordinator.SetDefaultContainerMode(false)
+	})
+
+	cfgPath := writePrivateRuntimeYAML(t, `server:
+  port: 9444
+  mcp_allowed_origins:
+    - "https://mcp-yaml.example"
+database:
+  mode: "auto"
+plugins:
+  dir: "/srv/plugins-yaml"
+  custom_dir: "/srv/custom-yaml"
+  pins_file: "/srv/pins.json"
+  allow_custom: true
+coordinator:
+  config_dir: "/srv/coord-cfg"
+`)
+
+	opts, pluginCfg, pgMode, allowExplicit, helpShown, err := parseDeskServeFlags(
+		t.TempDir(),
+		[]string{
+			"-config", cfgPath,
+			"-pg-mode", "SYSTEM",
+			"-mcp-allowed-origins", "https://mcp-cli.example:8443",
+			"-plugins-dir", "/srv/plugins-cli",
+		},
+		io.Discard,
+		io.Discard,
+	)
+	if err != nil || helpShown {
+		t.Fatalf("parseDeskServeFlags failed: help=%v err=%v", helpShown, err)
+	}
+	if opts.ConfigPath != cfgPath || opts.Port != 0 || pgMode != "SYSTEM" || allowExplicit {
+		t.Fatalf("unexpected parsed flags: opts=%+v pgMode=%q allowExplicit=%v", opts, pgMode, allowExplicit)
+	}
+	opts.LookupEnv = mapLookup(nil)
+
+	resolved, wiredPlugins, err := resolveServeRuntime(opts, pluginCfg, allowExplicit, pgMode)
+	if err != nil {
+		t.Fatalf("resolveServeRuntime: %v", err)
+	}
+	if got := os.Getenv("VRN_PG_MODE"); got != "" {
+		t.Fatalf("VRN_PG_MODE leaked into process env: %q", got)
+	}
+	if got := os.Getenv("VRN_TRUSTED_MCP_ORIGINS"); got != "" {
+		t.Fatalf("VRN_TRUSTED_MCP_ORIGINS leaked into process env: %q", got)
+	}
+	if resolved.DatabaseMode != string(desk.PGModeSystem) || resolved.BindAddr != "127.0.0.1:9444" {
+		t.Fatalf("unexpected resolved runtime: mode=%q bind=%q", resolved.DatabaseMode, resolved.BindAddr)
+	}
+	if snap := runtimeconfig.CurrentSnapshot(); snap == nil || snap.Config.Database.Mode != string(desk.PGModeSystem) {
+		t.Fatalf("CurrentSnapshot not updated with pgMode: %+v", snap)
+	} else if prov := snap.ProvenanceFor("database.mode"); prov.Kind != runtimeconfig.SourceFlag || prov.Source != "flag:--pg-mode" {
+		t.Fatalf("unexpected database.mode provenance: %+v", prov)
+	}
+	if mode, err := desk.PGModeFromEnv(); err != nil || mode != desk.PGModeSystem {
+		t.Fatalf("desk.PGModeFromEnv() = (%q, %v), want system", mode, err)
+	}
+	if got := acp.TrustedMCPOriginsFromEnv(); !slices.Equal(got, []string{"https://mcp-cli.example:8443"}) {
+		t.Fatalf("TrustedMCPOriginsFromEnv() = %v, want [https://mcp-cli.example:8443]", got)
+	}
+	if err := acp.ValidateReadOnlyMCPServers([]acp.MCPServerConfig{{Name: "ok", Type: "http", URL: "https://mcp-cli.example:8443/mcp", ReadOnly: true}}); err != nil {
+		t.Fatalf("expected allowlisted MCP origin to pass validation: %v", err)
+	}
+	if err := acp.ValidateReadOnlyMCPServers([]acp.MCPServerConfig{{Name: "bad", Type: "http", URL: "https://untrusted.example/mcp", ReadOnly: true}}); err == nil {
+		t.Fatal("expected untrusted MCP origin to be rejected")
+	}
+	if wiredPlugins.PluginsDir != "/srv/plugins-cli" || wiredPlugins.CustomDir != "/srv/custom-yaml" || wiredPlugins.PinsFile != "/srv/pins.json" || !wiredPlugins.AllowCustom {
+		t.Fatalf("unexpected wiredPlugins: %+v", wiredPlugins)
+	}
+	deskOpts := buildDeskOptions(resolved, &wiredPlugins)
+	if deskOpts.RuntimeConfig == nil || deskOpts.RuntimeConfig.Database.Mode != string(desk.PGModeSystem) || deskOpts.Plugins != &wiredPlugins {
+		t.Fatalf("unexpected buildDeskOptions: %+v", deskOpts)
+	}
+	if _, _, err := resolveServeRuntime(opts, plugindesk.PluginConfig{}, false, "invalid-mode"); err == nil {
+		t.Fatal("expected invalid --pg-mode to fail closed")
+	}
+}
+
+func TestDeskEntrypointHasNoDirectOSEnvCalls(t *testing.T) {
+	fset := token.NewFileSet()
+	forbidden := map[string]bool{"Getenv": true, "LookupEnv": true, "Setenv": true, "Unsetenv": true, "Environ": true}
+	for _, name := range []string{"main.go", "env_wiring.go", "remote_config.go"} {
+		file, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			sel, ok := n.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "os" && forbidden[sel.Sel.Name] {
+				t.Errorf("%s:%d: forbidden direct os.%s in cmd/vrn-desk production entrypoint", name, fset.Position(sel.Pos()).Line, sel.Sel.Name)
+			}
+			return true
+		})
 	}
 }

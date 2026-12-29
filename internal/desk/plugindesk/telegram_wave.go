@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
-	"log"
+	"log/slog"
 	"regexp"
 	"strconv"
 	"strings"
@@ -216,7 +216,7 @@ func (b *TelegramBridge) handleWaveActionCommand(ctx context.Context, cmd plugin
 		}); editErr == nil {
 			return nil
 		} else {
-			log.Printf("telegram bridge: wave panel edit failed: %v", sanitizeTelegramErrorForLog(editErr))
+			slog.Warn(fmt.Sprintf("telegram bridge: wave panel edit failed: %v", sanitizeTelegramErrorForLog(editErr)))
 		}
 	}
 	setTelegramReplyFull(ctx, panel, telegramParseModeHTML, false, kb)
@@ -345,7 +345,7 @@ func (b *TelegramBridge) sendStreamInitialReply(ctx context.Context, ev Telegram
 		DisableWebPagePreview: true,
 	})
 	if err != nil {
-		log.Printf("telegram bridge: streaming initial reply failed: %v", sanitizeTelegramErrorForLog(err))
+		slog.Warn(fmt.Sprintf("telegram bridge: streaming initial reply failed: %v", sanitizeTelegramErrorForLog(err)))
 		return 0
 	}
 	return res.MessageID
@@ -414,7 +414,7 @@ func (b *TelegramBridge) runStreamingPromptWorker(
 
 	msgID, buffered := sess.currentState()
 	if pErr != nil {
-		log.Printf("telegram bridge: coordinator stream prompt failed: %v", sanitizeTelegramErrorForLog(pErr))
+		slog.Warn(fmt.Sprintf("telegram bridge: coordinator stream prompt failed: %v", sanitizeTelegramErrorForLog(pErr)))
 		errText := formatTelegramErrorReply(pErr)
 		if msgID > 0 {
 			if _, editErr := editClient.EditMessage(ctx, b.pluginID, TelegramEditMessageParams{

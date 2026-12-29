@@ -6,7 +6,7 @@ import (
 	"embed"
 	"fmt"
 	"io/fs"
-	"log"
+	"log/slog"
 	"os"
 	"path"
 	"path/filepath"
@@ -287,7 +287,7 @@ func (a *startupMigrations) migrateOnOpen(ctx context.Context, root string, exis
 	if err != nil {
 		return fmt.Errorf("миграция не начата, не удалось сохранить резервную копию: %w", err)
 	}
-	log.Printf("Резервная копия перед миграцией: %s", dir)
+	slog.Info(fmt.Sprintf("Резервная копия перед миграцией: %s", dir))
 	if err := a.applyStartupMigrations(ctx); err != nil {
 		return fmt.Errorf("ошибка миграции, резервная копия сохранена в %s: %w", dir, err)
 	}
