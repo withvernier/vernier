@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"syscall"
 	"time"
@@ -58,31 +59,53 @@ func (e *ChiefEngine) buildMainTurnPacketInput(
 func (e *ChiefEngine) enrichChiefSafetyState(base coordinator.ChiefSafetyState) coordinator.ChiefSafetyState {
 	out := base
 	if e != nil && e.app != nil {
-		if sup, ok := e.app.CoordinatorEngine().ResolveSupervisor().(*DeskCoordinatorSupervisor); ok && sup != nil && sup.breaker != nil {
-			out.BreakerState = strings.ToLower(strings.TrimSpace(sup.breaker.State().String()))
-			if sup.breaker.IsOpen() {
-				out.PausedByBreaker = true
+		var sup *DeskCoordinatorSupervisor
+		if s, ok := e.app.CoordinatorEngine().ResolveSupervisor().(*DeskCoordinatorSupervisor); ok && s != nil {
+			sup = s
+			if s.breaker != nil {
+				out.BreakerState = strings.ToLower(strings.TrimSpace(s.breaker.State().String()))
+				if s.breaker.IsOpen() {
+					out.PausedByBreaker = true
+				}
 			}
 		}
 		if freeMB, ok := diskFreeMB(e.ProjectWorkDir()); ok {
 			out.DiskFreeMB = freeMB
-			out.DiskLow = freeMB < chiefDiskLowThresholdMB
+			thresholdMB := chiefDiskLowThresholdMB
+			if cfg := effectiveDiskCleanupConfig(); cfg.ThresholdMB > 0 {
+				thresholdMB = int64(cfg.ThresholdMB)
+			}
+			out.DiskLow = freeMB < thresholdMB
+			if out.DiskLow && sup != nil {
+				sup.TriggerAutoDiskCleanupAsync()
+			}
 		}
 	}
 	return out
 }
 
-func diskFreeMB(dir string) (int64, bool) {
+func diskFreeBytes(dir string) (int64, bool) {
 	path := strings.TrimSpace(dir)
 	if path == "" {
 		return 0, false
 	}
 	var st syscall.Statfs_t
-	if err := syscall.Statfs(path, &st); err != nil {
+	if err := syscall.Statfs(path, &st); err != nil || st.Bsize <= 0 {
 		return 0, false
 	}
 	freeBytes := uint64(st.Bavail) * uint64(st.Bsize)
-	return int64(freeBytes / (1024 * 1024)), true
+	if freeBytes > math.MaxInt64 {
+		return math.MaxInt64, true
+	}
+	return int64(freeBytes), true
+}
+
+func diskFreeMB(dir string) (int64, bool) {
+	freeBytes, ok := diskFreeBytes(dir)
+	if !ok {
+		return 0, false
+	}
+	return freeBytes / (1024 * 1024), true
 }
 
 func (e *ChiefEngine) loadFailedDispatchesForPacket(ctx context.Context, q *dbgen.Queries) []coordinator.ChiefFailedDispatch {

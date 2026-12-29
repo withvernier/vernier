@@ -216,6 +216,7 @@ var (
 
 		// Operator-only coordinator control plane, autonomy, cards, chief, dispatches, intake, journal, runners.
 		"GET /api/coordinator/status":                             aclOperatorOnly,
+		"POST /api/coordinator/cleanup":                           aclOperatorAdmin,
 		"POST /api/coordinator/mode":                              aclOperatorAdmin,
 		"POST /api/coordinator/refresh":                           aclOperatorMaintainer,
 		"POST /api/coordinator/stop-all":                          aclOperatorAdmin,
