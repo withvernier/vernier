@@ -302,6 +302,8 @@ func (r *InboundRouter) replyInvalidSlash(ctx context.Context, chatID string, ms
 		hint = "Укажите ключ задачи: /stop VRN-N"
 	case "/task":
 		hint = "Укажите описание задачи: /task <описание>"
+	case "/" + ShowCommandName:
+		hint = showInvalidHint(r.cfg.TaskPrefix)
 	}
 	if r.bot != nil {
 		_, _ = r.bot.SendMessage(ctx, SendMessageParams{
