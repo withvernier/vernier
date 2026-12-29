@@ -30,7 +30,7 @@ vrn-agent [-port 8791] COMMAND
   start VRN-N -rev N -part R1 [-holder AGENT]
   check-write VRN-N -run ID -part R1 (-all | -path PATH [-path PATH ...])
   test-guard [-base SHA] [-head SHA | -worktree] [-dir PATH]
-  evaluate [-ref HEAD] [-dir DIR] [-timeout 2m] [-compare-base [-base REF]] [-mutate [-mutate-base REF] [-mutate-max 16] [-mutate-min-score 0]] [-scenario NAME ...] -cmd CMD [-cmd ...]
+  evaluate [-ref HEAD] [-dir DIR] [-timeout 5m] [-compare-base [-base REF]] [-mutate [-mutate-base REF] [-mutate-max 16] [-mutate-min-score 0]] [-scenario NAME ...] -cmd CMD [-cmd ...]
   stop VRN-N -rev N -run ID [-holder AGENT]
   submit VRN-N -rev N -part R1 -body TEXT [-run ID] [-sha SHA] [-holder AGENT] [-evidence FILE.json|-] [-no-push] [-issue KEY -jira-body TEXT]
   metrics [-window 7d]
