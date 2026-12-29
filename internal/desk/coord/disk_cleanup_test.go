@@ -1,14 +1,21 @@
 package coord
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"vernier/internal/desk/pgops"
 )
 
 func writeSizedFile(t *testing.T, p string, size int) {
@@ -455,4 +462,139 @@ func (s *stubDiskCleaner) Clean(_ context.Context, req DiskCleanupRequest) DiskC
 	s.called = true
 	s.lastDryRun = req.DryRun
 	return DiskCleanupItemResult{Name: s.name, Kind: "custom", DryRun: req.DryRun, FreedBytes: s.freedBytes}
+}
+
+func writeValidPGTestBackup(t *testing.T, parentDir, name string, createdAt time.Time, payloadBytes int) (string, int64) {
+	t.Helper()
+	dir := filepath.Join(parentDir, name)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("mkdir %s: %v", dir, err)
+	}
+	dump := bytes.Repeat([]byte("-- dump\n"), max(payloadBytes/8, 1))
+	sum := sha256.Sum256(dump)
+	manifest, _ := json.Marshal(pgops.BackupManifest{
+		Version: pgops.BackupManifestVersion, CreatedAt: createdAt.UTC().Format(time.RFC3339Nano),
+		SchemaVersion: pgops.SupportedSchemaVersion, DumpFile: pgops.BackupDumpFile,
+		SHA256: hex.EncodeToString(sum[:]), SizeBytes: int64(len(dump)),
+	})
+	if err := os.WriteFile(filepath.Join(dir, pgops.BackupDumpFile), dump, 0o600); err != nil {
+		t.Fatalf("write dump: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, pgops.BackupManifestFile), manifest, 0o600); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+	return dir, sumDirSizes(dir)
+}
+
+func TestDiskCleanupPGStorageRetentionAndLogRotation(t *testing.T) {
+	t.Parallel()
+	dataRoot := t.TempDir()
+	preMigDir, regularBase := pgops.PreMigrationBackupsDir(dataRoot), filepath.Join(dataRoot, "backups")
+	base := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+
+	regularDir, _ := writeValidPGTestBackup(t, regularBase, "backup-regular-001", base.Add(-24*time.Hour), 2048)
+	var snapDirs [5]string
+	var snapSizes [5]int64
+	for i := range snapDirs {
+		snapDirs[i], snapSizes[i] = writeValidPGTestBackup(t, preMigDir, fmt.Sprintf("backup-20261229T100%d00Z", i), base.Add(time.Duration(i)*time.Minute), 1024+i*256)
+	}
+	pendingDir, brokenDir := filepath.Join(preMigDir, ".pending-snap"), filepath.Join(preMigDir, "backup-broken")
+	writeSizedFile(t, filepath.Join(pendingDir, "tmp.dump"), 512)
+	writeSizedFile(t, filepath.Join(brokenDir, "manifest.json"), 64)
+
+	logPath := pgops.PostgresLogPath(dataRoot)
+	logHead, logTail, arch1Orig := bytes.Repeat([]byte("A"), 6*1024), bytes.Repeat([]byte("Z"), 1024), bytes.Repeat([]byte("1"), 512)
+	logOrig := append(slices.Clone(logHead), logTail...)
+	if err := os.WriteFile(logPath, logOrig, 0o600); err != nil {
+		t.Fatalf("write postgres.log: %v", err)
+	}
+	if err := os.WriteFile(logPath+".1", arch1Orig, 0o600); err != nil {
+		t.Fatalf("write postgres.log.1: %v", err)
+	}
+	writeSizedFile(t, logPath+".2", 768)
+	writeSizedFile(t, logPath+".3", 1024)
+	beforeLogInfo, err := os.Stat(logPath)
+	if err != nil {
+		t.Fatalf("stat postgres.log: %v", err)
+	}
+
+	pol := DiskCleanupPolicy{Enabled: true, AutoDetect: false, DisableProviders: []string{"runner-temp"}}
+	runner := NewDiskCleanupRunner(DiskCleanupOptions{
+		Policy:    &pol,
+		PGStorage: &PGStorageCleanupOptions{PreMigrationKeep: 3, PostgresLogMaxBytes: 4 * 1024, PostgresLogArchiveMaxBytes: 1024, PostgresLogKeepArchives: 2},
+	})
+	wantPreMigFreed, wantLogFreed := snapSizes[0]+snapSizes[1], int64(len(logOrig)-len(logTail))+768+1024
+
+	// Control case: dry_run reports exact freed_bytes without modifying or deleting any file.
+	dryRep, err := runner.Run(context.Background(), DiskCleanupRequest{DataRoot: dataRoot, DryRun: true})
+	if err != nil || len(dryRep.Errors) != 0 || dryRep.FreedBytes != wantPreMigFreed+wantLogFreed ||
+		findCleanupItem(t, dryRep, pgPreMigrationCleanerName).FreedBytes != wantPreMigFreed ||
+		findCleanupItem(t, dryRep, pgPostgresLogCleanerName).FreedBytes != wantLogFreed {
+		t.Fatalf("dry-run mismatch: err=%v rep=%+v", err, dryRep)
+	}
+	for _, p := range append(snapDirs[:], logPath+".3") {
+		assertPathExists(t, p)
+	}
+	if got, err := os.ReadFile(logPath); err != nil || !bytes.Equal(got, logOrig) {
+		t.Fatalf("dry-run mutated postgres.log: err=%v len=%d", err, len(got))
+	}
+
+	beforeDisk := sumDirSizes(dataRoot)
+	rep, err := runner.Run(context.Background(), DiskCleanupRequest{DataRoot: dataRoot, DryRun: false})
+	if err != nil || len(rep.Errors) != 0 || rep.FreedBytes != dryRep.FreedBytes || beforeDisk-sumDirSizes(dataRoot) != rep.FreedBytes {
+		t.Fatalf("clean mismatch: err=%v rep=%+v dry=%d actual=%d", err, rep, dryRep.FreedBytes, beforeDisk-sumDirSizes(dataRoot))
+	}
+	for _, rm := range []string{snapDirs[0], snapDirs[1], logPath + ".3"} {
+		assertPathRemoved(t, rm)
+	}
+	for _, keep := range []string{snapDirs[2], snapDirs[3], snapDirs[4], regularDir, pendingDir, brokenDir} {
+		assertPathExists(t, keep)
+	}
+	if afterLogInfo, err := os.Stat(logPath); err != nil || afterLogInfo.Size() != 0 || !os.SameFile(beforeLogInfo, afterLogInfo) {
+		t.Fatalf("expected truncated postgres.log with preserved inode, err=%v st=%+v", err, afterLogInfo)
+	}
+	if got1, err1 := os.ReadFile(logPath + ".1"); err1 != nil || !bytes.Equal(got1, logTail) {
+		t.Fatalf("postgres.log.1 tail mismatch: err=%v len=%d", err1, len(got1))
+	}
+	if got2, err2 := os.ReadFile(logPath + ".2"); err2 != nil || !bytes.Equal(got2, arch1Orig) {
+		t.Fatalf("postgres.log.2 shift mismatch: err=%v len=%d", err2, len(got2))
+	}
+	if secondRep, err := runner.Run(context.Background(), DiskCleanupRequest{DataRoot: dataRoot}); err != nil || secondRep.FreedBytes != 0 ||
+		findCleanupItem(t, secondRep, pgPreMigrationCleanerName).SkipReason != "within_retention" ||
+		findCleanupItem(t, secondRep, pgPostgresLogCleanerName).SkipReason != "below_threshold" {
+		t.Fatalf("unexpected second run: err=%v rep=%+v", err, secondRep)
+	}
+}
+
+func TestDiskCleanupPGStorageProtectionDisableAndEnvResolve(t *testing.T) {
+	t.Parallel()
+	homeDir := t.TempDir()
+	dataRoot := filepath.Join(homeDir, ".vernier")
+	preMigDir, logPath := pgops.PreMigrationBackupsDir(dataRoot), pgops.PostgresLogPath(dataRoot)
+	base := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	oldestSnap, oldestSize := writeValidPGTestBackup(t, preMigDir, "backup-0", base.Add(-time.Hour), 1024)
+	protectedSnap, _ := writeValidPGTestBackup(t, preMigDir, "backup-1", base, 1024)
+	newestSnap, _ := writeValidPGTestBackup(t, preMigDir, "backup-2", base.Add(time.Hour), 1024)
+	writeSizedFile(t, logPath, 8*1024)
+
+	pol := DiskCleanupPolicy{Enabled: true, AutoDetect: false, DisableProviders: []string{"runner-temp"}}
+	runner := NewDiskCleanupRunner(DiskCleanupOptions{
+		Policy: &pol, HomeDir: homeDir, PGStorage: &PGStorageCleanupOptions{PreMigrationKeep: 1, PostgresLogMaxBytes: 1024},
+	})
+	rep, err := runner.Run(context.Background(), DiskCleanupRequest{ProtectedPaths: map[string]struct{}{protectedSnap: {}, logPath: {}}})
+	if err != nil || rep.FreedBytes != oldestSize || findCleanupItem(t, rep, pgPostgresLogCleanerName).SkipReason != "protected_path" {
+		t.Fatalf("expected only unprotected oldest snapshot cleaned: err=%v rep=%+v want=%d", err, rep, oldestSize)
+	}
+	assertPathRemoved(t, oldestSnap)
+	assertPathExists(t, protectedSnap)
+	assertPathExists(t, newestSnap)
+
+	offPol := DiskCleanupPolicy{Enabled: true, AutoDetect: false, DisableProviders: []string{"runner-temp", "pgops"}}
+	rOff := NewDiskCleanupRunner(DiskCleanupOptions{
+		Policy: &offPol, LookupEnv: func(k string) (string, bool) { return dataRoot, k == "VRN_DATA_DIR" },
+		PGStorage: &PGStorageCleanupOptions{PreMigrationKeep: 1, PostgresLogMaxBytes: 1024},
+	})
+	if repOff, err := rOff.Run(context.Background(), DiskCleanupRequest{}); err != nil || len(repOff.Items) != 0 {
+		t.Fatalf("expected pgops cleaners disabled, err=%v rep=%+v", err, repOff)
+	}
 }
