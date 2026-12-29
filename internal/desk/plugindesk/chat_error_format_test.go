@@ -13,6 +13,7 @@ import (
 
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/errx"
+	"vernier/internal/i18n"
 )
 
 type chatFormatErrorCase struct {
@@ -256,6 +257,65 @@ func TestChatFormatErrorReplySanitizationDefenseInDepth(t *testing.T) {
 			if logLine := chatSanitizeErrLog(err); logLine != "" {
 				t.Fatalf("chatSanitizeErrLog(%T) = %q, want empty", err, logLine)
 			}
+		}
+	})
+}
+
+func TestChatFormatErrorReplyLocale(t *testing.T) {
+	t.Parallel()
+
+	t.Run("english_driver_and_sentinel_errors", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name string
+			err  error
+			want string
+		}{
+			{"nil", nil, chatErrFallbackEN},
+			{"stale", deskkit.Stale, chatErrPrefixEN + i18n.T(i18n.LocaleEN, "desk.error.stale_snapshot")},
+			{"timeout", context.DeadlineExceeded, chatErrTimeoutEN},
+			{"canceled", context.Canceled, chatErrCanceledEN},
+			{"no_rows", pgx.ErrNoRows, chatErrNotFoundStaleEN},
+			{"taint", deskkit.ErrTaintBlocked, chatErrPrefixEN + i18n.T(i18n.LocaleEN, "desk.error.taint_blocked")},
+			{"pg_error", &pgconn.PgError{Code: "42P01", Message: "secret"}, chatErrDBInternalEN},
+			{"internal", deskkit.Internal("secret", errors.New("boom")), chatErrServiceEN},
+		} {
+			if got := chatFormatErrorReplyLocale(i18n.LocaleEN, tc.err); got != tc.want {
+				t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+			}
+		}
+	})
+
+	t.Run("catalog_error_codes_localized_across_locales", func(t *testing.T) {
+		t.Parallel()
+		errNotFound := errx.NotFound("desk.error.not_found", "raw fallback", errors.New("pg: no rows"))
+		if got, want := chatFormatErrorReplyLocale(i18n.LocaleEN, errNotFound), chatErrPrefixEN+i18n.T(i18n.LocaleEN, "desk.error.not_found"); got != want {
+			t.Fatalf("EN not_found = %q, want %q", got, want)
+		}
+		if got, want := chatFormatErrorReplyLocale(i18n.LocaleRU, errNotFound), chatErrPrefixRU+i18n.T(i18n.LocaleRU, "desk.error.not_found"); got != want {
+			t.Fatalf("RU not_found = %q, want %q", got, want)
+		}
+		if got, want := chatFormatErrorReplyLocale(i18n.LocaleJA, errNotFound), chatErrPrefixEN+i18n.T(i18n.LocaleJA, "desk.error.not_found"); got != want {
+			t.Fatalf("JA not_found = %q, want %q", got, want)
+		}
+
+		errOperatorOnly := deskkit.Forbidden("raw forbidden").WithCode("operator_only")
+		if got, want := chatFormatErrorReplyLocale(i18n.LocaleEN, errOperatorOnly), chatErrPrefixEN+i18n.T(i18n.LocaleEN, "desk.error.operator_only"); got != want {
+			t.Fatalf("EN operator_only = %q, want %q", got, want)
+		}
+		if got, want := chatFormatErrorReplyLocale(i18n.LocaleRU, errOperatorOnly), chatErrPrefixRU+i18n.T(i18n.LocaleRU, "desk.error.operator_only"); got != want {
+			t.Fatalf("RU operator_only = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("empty_locale_defaults_to_russian_and_sanitizes_secrets", func(t *testing.T) {
+		t.Parallel()
+		if got := chatFormatErrorReplyLocale("", context.DeadlineExceeded); got != chatErrTimeoutMsg {
+			t.Fatalf("empty locale timeout = %q, want %q", got, chatErrTimeoutMsg)
+		}
+		secretTok := "ghp_" + strings.Repeat("Z9y8X7", 6)
+		if got := chatFormatErrorReplyLocale(i18n.LocaleEN, errors.New("token "+secretTok)); got != chatErrFallbackEN || strings.Contains(got, secretTok) {
+			t.Fatalf("EN secret redaction failed: %q", got)
 		}
 	})
 }
