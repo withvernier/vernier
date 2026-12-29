@@ -53,6 +53,24 @@ FROM work_run
 WHERE task_id = $1
   AND ended_at IS NULL;
 
+-- name: WorkCountOpenChildrenForGroup :one
+WITH RECURSIVE descendants AS (
+    SELECT t.id, t.kind, t.closed_status
+    FROM task t
+    WHERE t.parent_id = sqlc.arg(task_id)::uuid
+    UNION ALL
+    SELECT c.id, c.kind, c.closed_status
+    FROM task c
+    JOIN descendants d ON c.parent_id = d.id
+)
+SELECT count(*) AS open_children
+FROM descendants d
+WHERE d.closed_status IS NULL
+  AND (
+    d.kind <> 'work'
+    OR COALESCE((SELECT w.state FROM work_progress w WHERE w.task_id = d.id), '') <> 'evidence_complete'
+  );
+
 -- name: WorkCloseTask :exec
 UPDATE task
 SET closed_status = sqlc.arg(closed_status)::text,

@@ -114,11 +114,17 @@ func (w Work) closeTask(c Command, out *Result) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if kind == "group" {
-		return "", problem("Группу задач нельзя закрыть")
-	}
 	if closedStatus != "" {
 		return "", problem("Задача уже закрыта")
+	}
+	if kind == "group" {
+		openChildren, err := q.WorkCountOpenChildrenForGroup(w.Context, taskID)
+		if err != nil {
+			return "", err
+		}
+		if openChildren > 0 {
+			return "", problem("Нельзя закрыть группу с открытыми дочерними задачами")
+		}
 	}
 	if workState == "evidence_complete" {
 		return "", problem("Завершённую задачу нельзя закрыть")
@@ -174,6 +180,21 @@ func (w Work) closeTask(c Command, out *Result) (string, error) {
 	}); err != nil {
 		return "", err
 	}
+	title, body := closeTaskNotice(status, supersededByKey, reason)
+	_, letterID, err := w.ReceiveID(Command{
+		Task:   taskID,
+		Sender: "Система",
+		Title:  title,
+		Body:   body,
+	}, "local", "")
+	if err != nil {
+		return "", err
+	}
+	out.Letter = letterID
+	return taskID, nil
+}
+
+func closeTaskNotice(status, supersededByKey, reason string) (string, string) {
 	title := "Задача отменена"
 	body := "Задача закрыта оператором со статусом «отменена»."
 	if status == "superseded" {
@@ -187,15 +208,5 @@ func (w Work) closeTask(c Command, out *Result) (string, error) {
 	if reason != "" {
 		body += "\n\nПричина: " + reason
 	}
-	_, letterID, err := w.ReceiveID(Command{
-		Task:   taskID,
-		Sender: "Система",
-		Title:  title,
-		Body:   body,
-	}, "local", "")
-	if err != nil {
-		return "", err
-	}
-	out.Letter = letterID
-	return taskID, nil
+	return title, body
 }

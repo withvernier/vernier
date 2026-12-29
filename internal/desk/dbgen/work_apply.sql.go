@@ -49,6 +49,32 @@ func (q *Queries) WorkCountActiveRunsForTask(ctx context.Context, taskID string)
 	return active_runs, err
 }
 
+const workCountOpenChildrenForGroup = `-- name: WorkCountOpenChildrenForGroup :one
+WITH RECURSIVE descendants AS (
+    SELECT t.id, t.kind, t.closed_status
+    FROM task t
+    WHERE t.parent_id = $1::uuid
+    UNION ALL
+    SELECT c.id, c.kind, c.closed_status
+    FROM task c
+    JOIN descendants d ON c.parent_id = d.id
+)
+SELECT count(*) AS open_children
+FROM descendants d
+WHERE d.closed_status IS NULL
+  AND (
+    d.kind <> 'work'
+    OR COALESCE((SELECT w.state FROM work_progress w WHERE w.task_id = d.id), '') <> 'evidence_complete'
+  )
+`
+
+func (q *Queries) WorkCountOpenChildrenForGroup(ctx context.Context, taskID string) (int64, error) {
+	row := q.db.QueryRow(ctx, workCountOpenChildrenForGroup, taskID)
+	var open_children int64
+	err := row.Scan(&open_children)
+	return open_children, err
+}
+
 const workGetLetterPrivate = `-- name: WorkGetLetterPrivate :one
 
 SELECT private

@@ -123,7 +123,7 @@ func AuthorizeAndLockAction(ctx context.Context, tx pgx.Tx, req ActionRequest, p
 	if task.ClosedStatus != "" {
 		return ExecutionContext{}, deskkit.Conflict("Задача закрыта ("+task.ClosedStatus+")", ErrTaskClosed)
 	}
-	if binding.Rev != rev || task.Kind != "work" {
+	if binding.Rev != rev || !actionAllowedForTaskKind(req.Kind, task.Kind) {
 		return ExecutionContext{}, ErrActionStale
 	}
 
@@ -142,7 +142,7 @@ func AuthorizeAndLockAction(ctx context.Context, tx pgx.Tx, req ActionRequest, p
 		return ExecutionContext{}, err
 	}
 
-	if err := checkLockedAction(ctx, tx, binding, actor, principal.ProjectID, delegated); err != nil {
+	if err := checkLockedAction(ctx, tx, binding, task.Kind, actor, principal.ProjectID, delegated); err != nil {
 		return ExecutionContext{}, err
 	}
 	if delegated {
@@ -213,25 +213,50 @@ func lockActionReviewer(ctx context.Context, tx pgx.Tx, actor string, principal 
 	return err
 }
 
-func checkLockedAction(ctx context.Context, tx pgx.Tx, req ActionRequest, actor, projectID string, delegated bool) error {
+func actionAllowedForTaskKind(action ActionKind, kind string) bool {
+	if kind == "work" {
+		return true
+	}
+	return action == ActionCancelTask && kind == "group"
+}
+
+func checkCancelTaskAction(ctx context.Context, q *dbgen.Queries, taskID, taskKind string) error {
+	// Cancellation uses the close command's prerequisites. The projection
+	// models review steps and has no cancellation action.
+	if taskKind == "group" {
+		openChildren, err := q.WorkCountOpenChildrenForGroup(ctx, taskID)
+		if err != nil {
+			return err
+		}
+		if openChildren != 0 {
+			return ErrActionForbidden
+		}
+		return nil
+	}
+	state, err := q.GetWorkProgressState(ctx, taskID)
+	if err != nil {
+		return actionLookupError(err)
+	}
+	count, err := q.WorkCountActiveRunsForTask(ctx, taskID)
+	if err != nil {
+		return err
+	}
+	if state == "evidence_complete" || count != 0 {
+		return ErrActionForbidden
+	}
+	return nil
+}
+
+func checkLockedAction(ctx context.Context, tx pgx.Tx, req ActionRequest, taskKind, actor, projectID string, delegated bool) error {
 	q := dbgen.New(tx)
+	if req.Kind == ActionCancelTask {
+		return checkCancelTaskAction(ctx, q, req.TaskID, taskKind)
+	}
 	facts := projection.TaskActionabilityFacts{TaskID: req.TaskID}
 	var err error
 	facts.State, err = q.GetWorkProgressState(ctx, req.TaskID)
 	if err != nil {
 		return actionLookupError(err)
-	}
-	if req.Kind == ActionCancelTask {
-		count, err := q.WorkCountActiveRunsForTask(ctx, req.TaskID)
-		if err != nil {
-			return err
-		}
-		// Cancellation uses the close command's prerequisites. The projection
-		// models review steps and has no cancellation action.
-		if facts.State == "evidence_complete" || count != 0 {
-			return ErrActionForbidden
-		}
-		return nil
 	}
 
 	var reviewer string
