@@ -58,6 +58,9 @@ jobs:
           "$RUNNER_TEMP/vrn" agent arch check
           "$RUNNER_TEMP/vrn" agent arch check -reflexion -strict
 
+      - name: Verify official plugins
+        run: make test-plugins
+
   quality-verify:
     runs-on: ubuntu-latest
     steps:

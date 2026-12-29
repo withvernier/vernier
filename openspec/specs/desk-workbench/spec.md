@@ -289,21 +289,21 @@ The importer SHALL prove session ownership from bounded source metadata and cano
 - **WHEN** their bounded ownership metadata is evaluated
 - **THEN** the selected checkout and linked worktree reach the payload reader
 - **AND** the nested, sibling, clone and escaping fixtures produce only redacted skip diagnostics without session payload access
-- Test: `cmd/vrn/trace_import_scope_test.go#TestTraceImportScopeGatesFilePayload`
-- Test: `cmd/vrn/trace_import_scope_test.go#TestTraceImportScopeRequiresExactCommonDirectory`
-- Test: `cmd/vrn/trace_import_scope_test.go#TestTraceImportScopePinsAdmittedFile`
+- Test: `plugins/trace-import/trace_import_scope_test.go#TestTraceImportScopeGatesFilePayload`
+- Test: `plugins/trace-import/trace_import_scope_test.go#TestTraceImportScopeRequiresExactCommonDirectory`
+- Test: `plugins/trace-import/trace_import_scope_test.go#TestTraceImportScopePinsAdmittedFile`
 
 #### Scenario: Ownership or SQLite snapshot cannot be verified
 
 - **WHEN** ownership metadata is missing, malformed, conflicting or oversized, or an active or incompatible SQLite source lacks a safe read-only snapshot
 - **THEN** the affected session is skipped without reading its payload
 - **AND** the source database and sidecars remain byte-identical and no source file is created
-- Test: `cmd/vrn/trace_import_scope_test.go#TestTraceImportScopeRejectsInvalidOwnershipWithRedactedDiagnostics`
-- Test: `cmd/vrn/trace_import_sqlite_test.go#TestTraceSQLitePreservesSource`
-- Test: `cmd/vrn/trace_import_sqlite_test.go#TestTraceSQLiteRejectsSidecars`
-- Test: `cmd/vrn/trace_import_sqlite_test.go#TestTraceSQLiteRejectsExclusiveWriter`
-- Test: `cmd/vrn/trace_import_sqlite_test.go#TestTraceSQLiteInvalidatesSnapshotWhenWALAppears`
-- Test: `cmd/vrn/trace_import_sqlite_test.go#TestTraceSQLiteRejectsUnusableSourcesWithoutCreatingFiles`
+- Test: `plugins/trace-import/trace_import_scope_test.go#TestTraceImportScopeRejectsInvalidOwnershipWithRedactedDiagnostics`
+- Test: `plugins/trace-import/trace_import_sqlite_test.go#TestTraceSQLitePreservesSource`
+- Test: `plugins/trace-import/trace_import_sqlite_test.go#TestTraceSQLiteRejectsSidecars`
+- Test: `plugins/trace-import/trace_import_sqlite_test.go#TestTraceSQLiteRejectsExclusiveWriter`
+- Test: `plugins/trace-import/trace_import_sqlite_test.go#TestTraceSQLiteInvalidatesSnapshotWhenWALAppears`
+- Test: `plugins/trace-import/trace_import_sqlite_test.go#TestTraceSQLiteRejectsUnusableSourcesWithoutCreatingFiles`
 
 ### Requirement: Fixture-backed harness formats
 
@@ -315,21 +315,21 @@ Adapters SHALL support only the layouts and structured tool outcomes demonstrate
 - **WHEN** both representations are discovered
 - **THEN** the session is retained once with deterministic precedence
 - **AND** a foreign rollout header stops reading before the first event and a SQLite-only thread without verifiable repository metadata is skipped before tool items are queried
-- Test: `cmd/vrn/trace_import_codex_test.go#TestCodexTraceRolloutAndSQLiteShareSession`
-- Test: `cmd/vrn/trace_import_codex_test.go#TestCodexTraceSQLiteQueriesOnlyVerifiedThreads`
-- Test: `cmd/vrn/trace_import_codex_test.go#TestCodexTraceForeignHeaderStopsBeforeEvents`
-- Test: `cmd/vrn/trace_import_codex_test.go#TestCodexTraceMalformedPartialAndDuplicateEvents`
-- Test: `cmd/vrn/trace_import_codex_test.go#TestCodexTraceDuplicateRolloutsSuppressAmbiguousSession`
+- Test: `plugins/trace-import/trace_import_codex_test.go#TestCodexTraceRolloutAndSQLiteShareSession`
+- Test: `plugins/trace-import/trace_import_codex_test.go#TestCodexTraceSQLiteQueriesOnlyVerifiedThreads`
+- Test: `plugins/trace-import/trace_import_codex_test.go#TestCodexTraceForeignHeaderStopsBeforeEvents`
+- Test: `plugins/trace-import/trace_import_codex_test.go#TestCodexTraceMalformedPartialAndDuplicateEvents`
+- Test: `plugins/trace-import/trace_import_codex_test.go#TestCodexTraceDuplicateRolloutsSuppressAmbiguousSession`
 
 #### Scenario: JSONL discovery hints are insufficient
 
 - **WHEN** an `agy` conversation lacks an unambiguous workspace mapping, or a Claude project directory matches only by its encoding without verified local `cwd` metadata
 - **THEN** the importer skips the session before decoding its tool events
 - **AND** user history does not create episodes and admitted Claude sessions retain only linked tool calls and results
-- Test: `cmd/vrn/trace_import_agy_test.go#TestAgyTraceImportRequiresIndependentWorkspaceMapping`
-- Test: `cmd/vrn/trace_import_agy_test.go#TestAgyTraceImportRejectsMissingOrAmbiguousIndex`
-- Test: `cmd/vrn/trace_import_claude_test.go#TestClaudeTraceImportVerifiesCwdAndKeepsLinkedTools`
-- Test: `cmd/vrn/trace_import_claude_test.go#TestClaudeTraceImportAcceptsLinkedWorktreeFromCwd`
+- Test: `plugins/trace-import/trace_import_agy_test.go#TestAgyTraceImportRequiresIndependentWorkspaceMapping`
+- Test: `plugins/trace-import/trace_import_agy_test.go#TestAgyTraceImportRejectsMissingOrAmbiguousIndex`
+- Test: `plugins/trace-import/trace_import_claude_test.go#TestClaudeTraceImportVerifiesCwdAndKeepsLinkedTools`
+- Test: `plugins/trace-import/trace_import_claude_test.go#TestClaudeTraceImportAcceptsLinkedWorktreeFromCwd`
 
 #### Scenario: SQL payload queries are scoped to admitted sessions
 
@@ -337,11 +337,11 @@ Adapters SHALL support only the layouts and structured tool outcomes demonstrate
 - **WHEN** the importer resolves local repository membership
 - **THEN** it queries tool rows or parts only for verified session IDs
 - **AND** Cursor remote or ambiguous workspace roots, orphaned global entries and OpenCode ownership conflicts produce no payload query
-- Test: `cmd/vrn/trace_import_cursor_test.go#TestCursorTraceImportQualifiesWorkspaceAndGlobalIndexBeforeReadingTools`
-- Test: `cmd/vrn/trace_import_cursor_test.go#TestCursorTraceImportRejectsAmbiguousIndexWithoutToolReads`
-- Test: `cmd/vrn/trace_import_cursor_test.go#TestCursorTraceLocalFileRejectsRemoteAndAmbiguousURIs`
-- Test: `cmd/vrn/trace_import_opencode_test.go#TestOpenCodeTraceImportQueriesOnlyAdmittedSession`
-- Test: `cmd/vrn/trace_import_sqlite_test.go#TestTraceSQLiteRejectsUnsupportedSchema`
+- Test: `plugins/trace-import/trace_import_cursor_test.go#TestCursorTraceImportQualifiesWorkspaceAndGlobalIndexBeforeReadingTools`
+- Test: `plugins/trace-import/trace_import_cursor_test.go#TestCursorTraceImportRejectsAmbiguousIndexWithoutToolReads`
+- Test: `plugins/trace-import/trace_import_cursor_test.go#TestCursorTraceLocalFileRejectsRemoteAndAmbiguousURIs`
+- Test: `plugins/trace-import/trace_import_opencode_test.go#TestOpenCodeTraceImportQueriesOnlyAdmittedSession`
+- Test: `plugins/trace-import/trace_import_sqlite_test.go#TestTraceSQLiteRejectsUnsupportedSchema`
 
 ### Requirement: Canonical scrubbed external episodes
 

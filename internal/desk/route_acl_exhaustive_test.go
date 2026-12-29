@@ -47,12 +47,21 @@ func TestEveryRegisteredAPIRouteHasExplicitACL(t *testing.T) {
 	reg.ApplyRoutes(api, featureMux, app)
 	r.Get("/api/events", func(w http.ResponseWriter, req *http.Request) { handleEvents(app, w, req) })
 	r.Get("/api/coordinator/chief/stream", app.coordination().HandleCoordinatorChiefStream)
-	r.Post("/api/rag/models/pull", handleRAGPullModel(app))
 
 	checked := map[string]bool{}
 	assertCovered := func(source, method, pattern string) {
 		t.Helper()
 		probe := materializeRouteProbe(pattern)
+		if method == http.MethodPost && probe == signalsPath {
+			allowedConn, matchedConn := reg.Authorize(RoleConnector, method, probe)
+			allowedOp, matchedOp := reg.Authorize(RoleOperator, method, probe)
+			if !matchedConn || !allowedConn || !matchedOp || allowedOp {
+				t.Errorf("%s route %s %s must be connector-only in RouteRegistry (conn=%v/%v op=%v/%v)",
+					source, method, pattern, matchedConn, allowedConn, matchedOp, allowedOp)
+			}
+			checked[method+" "+pattern] = true
+			return
+		}
 		allowed, matched := reg.Authorize(RoleOperator, method, probe)
 		if !matched || !allowed {
 			t.Errorf("%s route %s %s (probe %s) missing explicit ACL rule in RouteRegistry (matched=%v allowed=%v)",
@@ -95,46 +104,19 @@ func TestEveryRegisteredAPIRouteHasExplicitACL(t *testing.T) {
 		t.Fatalf("chi.Walk: %v", err)
 	}
 
-	// 3. Every feature ServeMux route must both be mounted on featureMux and covered by RouteRegistry ACL.
+	// 3. Every remaining non-JSON feature ServeMux route must both be mounted on featureMux and covered by RouteRegistry ACL.
 	muxRoutes := []struct {
 		method string
 		path   string
 	}{
-		{http.MethodGet, "/api/graph/http"},
 		{http.MethodGet, "/api/metrics/otel"},
-		{http.MethodPost, "/api/agent/friction"},
-		{http.MethodGet, "/api/agent/friction"},
-		{http.MethodGet, "/api/coordinator/friction"},
-		{http.MethodPost, "/api/review-artifacts"},
-		{http.MethodGet, "/api/review-artifacts"},
 		{http.MethodGet, "/api/review-artifacts/42/content"},
-		{http.MethodGet, "/api/rag/sources"},
-		{http.MethodPost, "/api/rag/sources"},
-		{http.MethodDelete, "/api/rag/sources/docs"},
-		{http.MethodPost, "/api/rag/reindex"},
-		{http.MethodPost, "/api/rag/sync/docs"},
-		{http.MethodGet, "/api/rag/search"},
-		{http.MethodGet, "/api/rag/read"},
-		{http.MethodPost, "/api/agent/research/search"},
-		{http.MethodGet, "/api/agent/research/paper/arxiv:2401.00001"},
-		{http.MethodGet, "/api/git/file"},
 		{http.MethodGet, "/api/backup/export"},
 		{http.MethodPost, "/api/backup/verify"},
 		{http.MethodPost, "/api/backup/restore"},
-		{http.MethodGet, "/api/auth/me"},
 		{http.MethodGet, "/api/auth/login/github"},
 		{http.MethodGet, "/api/auth/callback/github"},
 		{http.MethodPost, "/api/auth/session"},
-		{http.MethodPost, "/api/auth/logout"},
-		{http.MethodGet, "/api/auth/tokens"},
-		{http.MethodPost, "/api/auth/tokens"},
-		{http.MethodDelete, "/api/auth/tokens/42"},
-		{http.MethodGet, "/api/auth/members"},
-		{http.MethodPost, "/api/auth/members"},
-		{http.MethodDelete, "/api/auth/members/usr:1"},
-		{http.MethodGet, "/api/auth/git-secrets"},
-		{http.MethodPut, "/api/auth/git-secrets"},
-		{http.MethodDelete, "/api/auth/git-secrets"},
 	}
 	for _, rt := range muxRoutes {
 		req := httptest.NewRequest(rt.method, "http://"+host+rt.path, nil)

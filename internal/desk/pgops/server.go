@@ -5,7 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -107,7 +107,7 @@ func (s Server) StartContext(ctx context.Context, writeDurable func(string, []by
 	pgRunning := s.controlContext(ctx, "pg_ctl", "-D", data, "status") == nil && isSocketReachable(root, logNonFatal)
 	if !pgRunning {
 		if _, err := cleanupStalePostgresLocks(data, root); err != nil {
-			log.Printf("crash recovery: stale postgres lock cleanup warning: %v", err)
+			slog.Warn(fmt.Sprintf("crash recovery: stale postgres lock cleanup warning: %v", err))
 		}
 		if err := s.controlContext(ctx, "pg_ctl", "-D", data, "-l", filepath.Join(root, "postgres.log"), "-w", "start"); err != nil {
 			return err

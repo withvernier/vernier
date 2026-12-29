@@ -123,11 +123,20 @@ func (m mailAdapter) PlanWarnings() mail.PlanWarnings { return m.app.mergeServic
 func (mailAdapter) HasRequiredChecks(row Criteria) bool { return hasRequiredPlanChecks(row) }
 
 func (m mailAdapter) ReadRawState(ctx context.Context) (json.RawMessage, error) {
-	return readState(m.app)(ctx)
+	if m.app == nil || m.app.db == nil {
+		return nil, errors.New("database unavailable")
+	}
+	return dbgen.New(m.app.db).GetDeskStateJSON(ctx)
 }
 
 func (m mailAdapter) ReadSummaryRawState(ctx context.Context, opts mail.StateOptions) (json.RawMessage, error) {
-	return readSummaryState(m.app)(ctx, opts.ClosedLimit, opts.IncludeSources)
+	if m.app == nil || m.app.db == nil {
+		return nil, errors.New("database unavailable")
+	}
+	return dbgen.New(m.app.db).GetDeskStateSummaryJSON(ctx, dbgen.GetDeskStateSummaryJSONParams{
+		Column1: int32(opts.ClosedLimit),
+		Column2: opts.IncludeSources,
+	})
 }
 
 func (mailAdapter) FilterAgent(raw json.RawMessage) (json.RawMessage, error) {
@@ -222,7 +231,7 @@ func registerMailAPI(a *App, api huma.API, host string) {
 		Detail:       adapter,
 	}
 	handlers.Register(api)
-	search.RegisterAPI(api, func() *search.Service { return searchFor(a) }, func() *knowledge.UniversalSearch { return searchFor(a).Universal(readState(a), runReadOnlyGit) })
+	search.RegisterAPI(api, func() *search.Service { return searchFor(a) }, func() *knowledge.UniversalSearch { return searchFor(a).Universal(adapter.ReadRawState, runReadOnlyGit) })
 }
 
 type taskIntentDriftAdvisory struct {

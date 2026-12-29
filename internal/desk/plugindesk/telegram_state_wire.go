@@ -5,7 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"maps"
 	"strconv"
 	"strings"
@@ -92,7 +92,7 @@ func resolveTelegramStateStore(actions TelegramDeskActions, projectID, pluginID 
 	if provider, ok := actions.(TelegramStateStoreProvider); ok {
 		store, err := provider.TelegramStateStore(projID, plugID)
 		if err != nil {
-			log.Printf("telegram bridge: state store provider unavailable: %v", sanitizeTelegramErrorForLog(err))
+			slog.Warn(fmt.Sprintf("telegram bridge: state store provider unavailable: %v", sanitizeTelegramErrorForLog(err)))
 			return nil
 		}
 		return store
@@ -104,7 +104,7 @@ func resolveTelegramStateStore(actions TelegramDeskActions, projectID, pluginID 
 		}
 		store, err := NewPGTelegramStateStoreFromQueries(q, projID, plugID)
 		if err != nil {
-			log.Printf("telegram bridge: pg state store init failed: %v", sanitizeTelegramErrorForLog(err))
+			slog.Warn(fmt.Sprintf("telegram bridge: pg state store init failed: %v", sanitizeTelegramErrorForLog(err)))
 			return nil
 		}
 		return store
@@ -141,7 +141,7 @@ func (b *TelegramBridge) ensureStateLoaded(ctx context.Context) {
 	defer cancel()
 	st, err := w.store.Load(loadCtx)
 	if err != nil {
-		log.Printf("telegram bridge: failed to load persisted state: %v", sanitizeTelegramErrorForLog(err))
+		slog.Warn(fmt.Sprintf("telegram bridge: failed to load persisted state: %v", sanitizeTelegramErrorForLog(err)))
 		return
 	}
 	if st.PollOffset > 0 {
@@ -247,7 +247,7 @@ func (w *telegramStateWire) enqueueOrPersist(ctx context.Context, op telegramSta
 		} else if len(w.pendingOps) < telegramStateMaxPendingOps {
 			w.pendingOps = append(w.pendingOps, op)
 		} else {
-			log.Printf("telegram bridge: state persistence queue full, dropping op kind=%d", op.kind)
+			slog.Warn(fmt.Sprintf("telegram bridge: state persistence queue full, dropping op kind=%d", op.kind))
 		}
 		select {
 		case w.wakeCh <- struct{}{}:
@@ -273,7 +273,7 @@ func (w *telegramStateWire) applyOp(ctx context.Context, op telegramStateOp) {
 		err = w.store.MarkDecisionSeen(opCtx, op.decision, op.seenAtUnix)
 	}
 	if err != nil {
-		log.Printf("telegram bridge: state persist failed: %v", sanitizeTelegramErrorForLog(err))
+		slog.Warn(fmt.Sprintf("telegram bridge: state persist failed: %v", sanitizeTelegramErrorForLog(err)))
 	}
 }
 
@@ -400,7 +400,7 @@ func (b *TelegramBridge) sendReplyTracked(ctx context.Context, ev TelegramInboun
 		return
 	}
 	if err := plugins.CheckOutboundCommentSafe(text); err != nil {
-		log.Printf("telegram bridge: outbound reply blocked by secret filter: %v", err)
+		slog.Warn(fmt.Sprintf("telegram bridge: outbound reply blocked by secret filter: %v", err))
 		text, parseMode, awaitingReturnReason, replyMarkup = telegramSecretBlockedMsg, "", false, nil
 	}
 	chunks := chunkTelegramMessage(text, parseMode, maxTelegramReplyRunes)
@@ -424,7 +424,7 @@ func (b *TelegramBridge) sendReplyTracked(ctx context.Context, ev TelegramInboun
 		}
 		res, err := b.client.Reply(ctx, b.pluginID, params)
 		if err != nil {
-			log.Printf("telegram bridge: reply delivery failed (chunk %d/%d): %v", i+1, len(chunks), sanitizeTelegramErrorForLog(err))
+			slog.Warn(fmt.Sprintf("telegram bridge: reply delivery failed (chunk %d/%d): %v", i+1, len(chunks), sanitizeTelegramErrorForLog(err)))
 			return
 		}
 		if i == 0 {

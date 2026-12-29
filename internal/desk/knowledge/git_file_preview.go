@@ -47,56 +47,57 @@ func validGitPreviewPath(name string) bool {
 }
 
 func (a GitPreview) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	q, err := url.ParseQuery(r.URL.RawQuery)
+	preview, status, errMsg := a.ReadRawQuery(r.Context(), r.URL.RawQuery)
+	if errMsg != "" {
+		deskkit.WriteSecurityError(w, r, status, errMsg)
+		return
+	}
+	deskkit.WriteJSON(w, http.StatusOK, preview)
+}
+
+// ReadRawQuery validates the raw query string and reads a redacted UTF-8 blob from Git.
+func (a GitPreview) ReadRawQuery(ctx context.Context, rawQuery string) (GitFilePreview, int, string) {
+	q, err := url.ParseQuery(rawQuery)
 	name, head, key := q.Get("path"), q.Get("head"), q.Get("repo")
 	if err != nil || len(q["path"]) != 1 || len(q["head"]) > 1 || len(q["repo"]) > 1 || !validGitPreviewPath(name) {
-		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, "Укажите точный относительный путь к файлу в Git.")
-		return
+		return GitFilePreview{}, http.StatusBadRequest, "Укажите точный относительный путь к файлу в Git."
 	}
 	repo, ok := a.Repo()
 	if !ok || (key != "" && key != a.Project) {
-		deskkit.WriteSecurityError(w, r, http.StatusNotFound, "Репозиторий проекта недоступен.")
-		return
+		return GitFilePreview{}, http.StatusNotFound, "Репозиторий проекта недоступен."
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if head == "" {
-		head, err = repo.Head(ctx, repo.Branch)
+		head, err = repo.Head(readCtx, repo.Branch)
 		if err != nil {
-			deskkit.WriteSecurityError(w, r, http.StatusServiceUnavailable, "Целевая ветка Git недоступна.")
-			return
+			return GitFilePreview{}, http.StatusServiceUnavailable, "Целевая ветка Git недоступна."
 		}
 	} else {
 		head = strings.ToLower(head)
 		if !gitSHAPattern.MatchString(head) {
-			deskkit.WriteSecurityError(w, r, http.StatusBadRequest, "Укажите полный SHA коммита.")
-			return
+			return GitFilePreview{}, http.StatusBadRequest, "Укажите полный SHA коммита."
 		}
-		if repo.CheckCommit(ctx, head) != nil {
-			deskkit.WriteSecurityError(w, r, http.StatusNotFound, "Коммит не найден в репозитории проекта.")
-			return
+		if repo.CheckCommit(readCtx, head) != nil {
+			return GitFilePreview{}, http.StatusNotFound, "Коммит не найден в репозитории проекта."
 		}
 	}
 
 	// Read a single literal blob from the pinned tree, never the checkout.
-	files, err := repo.DocumentsWithLimit(ctx, head, 1, MaxGitFilePreviewBytes, func(path string) bool { return path == name }, name)
+	files, err := repo.DocumentsWithLimit(readCtx, head, 1, MaxGitFilePreviewBytes, func(path string) bool { return path == name }, name)
 	if err != nil {
-		deskkit.WriteSecurityError(w, r, http.StatusUnprocessableEntity, "Доступны только обычные файлы Git размером до 256 КиБ.")
-		return
+		return GitFilePreview{}, http.StatusUnprocessableEntity, "Доступны только обычные файлы Git размером до 256 КиБ."
 	}
 	body, ok := files[name]
 	if !ok {
-		deskkit.WriteSecurityError(w, r, http.StatusNotFound, "Файл не найден в выбранном коммите.")
-		return
+		return GitFilePreview{}, http.StatusNotFound, "Файл не найден в выбранном коммите."
 	}
 	if !utf8.ValidString(body) || strings.ContainsRune(body, 0) {
-		deskkit.WriteSecurityError(w, r, http.StatusUnprocessableEntity, "Доступны только текстовые файлы в UTF-8.")
-		return
+		return GitFilePreview{}, http.StatusUnprocessableEntity, "Доступны только текстовые файлы в UTF-8."
 	}
-	text, _, err := security.Redact(ctx, body)
+	text, _, err := security.Redact(readCtx, body)
 	if err != nil || len(text) > MaxGitFilePreviewBytes {
-		deskkit.WriteSecurityError(w, r, http.StatusUnprocessableEntity, "Не удалось безопасно показать файл.")
-		return
+		return GitFilePreview{}, http.StatusUnprocessableEntity, "Не удалось безопасно показать файл."
 	}
-	deskkit.WriteJSON(w, http.StatusOK, GitFilePreview{Path: name, Head: head, Text: text})
+	return GitFilePreview{Path: name, Head: head, Text: text}, http.StatusOK, ""
 }

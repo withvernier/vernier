@@ -8,12 +8,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
-	"gopkg.in/yaml.v3"
+	"github.com/adhocore/gronx"
+	"github.com/bmatcuk/doublestar/v4"
+	"go.yaml.in/yaml/v3"
 
 	"vernier/pkg/pluginapi"
 )
@@ -276,173 +277,48 @@ func renderWorkflowString(s string, vars map[string]string) string {
 	})
 }
 
-type cronSchedule struct {
-	minute    [60]bool
-	hour      [24]bool
-	dom       [32]bool
-	month     [13]bool
-	dow       [7]bool
-	domIsStar bool
-	dowIsStar bool
-}
-
 // ValidateCronExpr validates a standard 5-field cron expression (minute hour dom month dow).
-// Supports '*', '*/n', single values, ranges 'a-b', stepped ranges 'a-b/n', and comma lists.
 func ValidateCronExpr(expr string) error {
-	_, err := parseCronExpr(expr)
-	return err
+	normalized, err := normalizeCronExpr(expr)
+	if err != nil {
+		return err
+	}
+	if !gronx.IsValid(normalized) {
+		return fmt.Errorf("%w: %q", ErrInvalidCronExpr, expr)
+	}
+	return nil
 }
 
 // MatchesCron reports whether t matches the 5-field cron expression (minute hour dom month dow).
 func MatchesCron(expr string, t time.Time) (bool, error) {
-	sched, err := parseCronExpr(expr)
+	normalized, err := normalizeCronExpr(expr)
 	if err != nil {
 		return false, err
 	}
-	if !sched.minute[t.Minute()] || !sched.hour[t.Hour()] || !sched.month[int(t.Month())] {
-		return false, nil
+	due, err := gronx.New().IsDue(normalized, t)
+	if err != nil {
+		return false, fmt.Errorf("%w: %w", ErrInvalidCronExpr, err)
 	}
-	domMatch := sched.dom[t.Day()]
-	dowMatch := sched.dow[int(t.Weekday())]
-	if !sched.domIsStar && !sched.dowIsStar {
-		return domMatch || dowMatch, nil
-	}
-	return domMatch && dowMatch, nil
+	return due, nil
 }
 
-func parseCronExpr(expr string) (cronSchedule, error) {
+func normalizeCronExpr(expr string) (string, error) {
 	trimmed := strings.TrimSpace(expr)
 	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n\x00") {
-		return cronSchedule{}, fmt.Errorf("%w: empty or malformed expression", ErrInvalidCronExpr)
+		return "", fmt.Errorf("%w: empty or malformed expression", ErrInvalidCronExpr)
 	}
 	fields := strings.Fields(trimmed)
 	if len(fields) != 5 {
-		return cronSchedule{}, fmt.Errorf("%w: expected 5 fields, got %d", ErrInvalidCronExpr, len(fields))
+		return "", fmt.Errorf("%w: expected 5 fields, got %d", ErrInvalidCronExpr, len(fields))
 	}
-
-	var sched cronSchedule
-	if err := parseCronField(fields[0], 0, 59, false, sched.minute[:]); err != nil {
-		return cronSchedule{}, fmt.Errorf("%w: minute: %w", ErrInvalidCronExpr, err)
-	}
-	if err := parseCronField(fields[1], 0, 23, false, sched.hour[:]); err != nil {
-		return cronSchedule{}, fmt.Errorf("%w: hour: %w", ErrInvalidCronExpr, err)
-	}
-	if err := parseCronField(fields[2], 1, 31, false, sched.dom[:]); err != nil {
-		return cronSchedule{}, fmt.Errorf("%w: dom: %w", ErrInvalidCronExpr, err)
-	}
-	if err := parseCronField(fields[3], 1, 12, false, sched.month[:]); err != nil {
-		return cronSchedule{}, fmt.Errorf("%w: month: %w", ErrInvalidCronExpr, err)
-	}
-	if err := parseCronField(fields[4], 0, 6, true, sched.dow[:]); err != nil {
-		return cronSchedule{}, fmt.Errorf("%w: dow: %w", ErrInvalidCronExpr, err)
-	}
-	sched.domIsStar = fields[2] == "*"
-	sched.dowIsStar = fields[4] == "*"
-	return sched, nil
+	return strings.Join(fields, " "), nil
 }
 
-func parseCronField(field string, minVal, maxVal int, allowSevenAsZero bool, bits []bool) error {
-	parts := strings.Split(field, ",")
-	for _, part := range parts {
-		if part == "" {
-			return fmt.Errorf("empty list element in %q", field)
-		}
-		if err := parseCronPart(part, minVal, maxVal, allowSevenAsZero, bits); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func parseCronPart(part string, minVal, maxVal int, allowSevenAsZero bool, bits []bool) error {
-	rangeExpr, step := part, 1
-	if strings.Contains(part, "/") {
-		halves := strings.Split(part, "/")
-		if len(halves) != 2 || halves[0] == "" || halves[1] == "" {
-			return fmt.Errorf("invalid step expression %q", part)
-		}
-		n, err := parseStrictCronInt(halves[1])
-		if err != nil || n <= 0 {
-			return fmt.Errorf("invalid step value %q", halves[1])
-		}
-		rangeExpr, step = halves[0], n
-	}
-
-	if rangeExpr == "*" {
-		for v := minVal; v <= maxVal; v += step {
-			bits[v] = true
-		}
-		return nil
-	}
-
-	upperBound := maxVal
-	if allowSevenAsZero {
-		upperBound = 7
-	}
-	if strings.Contains(rangeExpr, "-") {
-		bounds := strings.Split(rangeExpr, "-")
-		if len(bounds) != 2 || bounds[0] == "" || bounds[1] == "" {
-			return fmt.Errorf("invalid range %q", rangeExpr)
-		}
-		start, err1 := parseStrictCronInt(bounds[0])
-		end, err2 := parseStrictCronInt(bounds[1])
-		if err1 != nil || err2 != nil || start < minVal || end > upperBound || start > end {
-			return fmt.Errorf("range %q out of bounds [%d..%d]", rangeExpr, minVal, maxVal)
-		}
-		for v := start; v <= end; v += step {
-			idx := v
-			if allowSevenAsZero && idx == 7 {
-				idx = 0
-			}
-			bits[idx] = true
-		}
-		return nil
-	}
-
-	if strings.Contains(part, "/") {
-		return fmt.Errorf("step requires '*' or range in %q", part)
-	}
-	val, err := parseStrictCronInt(rangeExpr)
-	if err != nil || val < minVal || val > upperBound {
-		return fmt.Errorf("value %q out of bounds [%d..%d]", rangeExpr, minVal, maxVal)
-	}
-	if allowSevenAsZero && val == 7 {
-		val = 0
-	}
-	bits[val] = true
-	return nil
-}
-
-func parseStrictCronInt(s string) (int, error) {
-	if s == "" {
-		return 0, errors.New("empty integer")
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return 0, fmt.Errorf("non-digit character in %q", s)
-		}
-	}
-	return strconv.Atoi(s)
-}
-
-// matchGlob matches s against pattern where '*' matches any rune sequence and '?' matches one rune.
+// matchGlob matches s against a doublestar glob pattern, failing closed on malformed patterns.
 func matchGlob(pattern, s string) bool {
-	p, t, pi, ti, star, mark := []rune(pattern), []rune(s), 0, 0, -1, 0
-	for ti < len(t) {
-		switch {
-		case pi < len(p) && (p[pi] == '?' || p[pi] == t[ti]):
-			pi, ti = pi+1, ti+1
-		case pi < len(p) && p[pi] == '*':
-			star, mark, pi = pi, ti, pi+1
-		case star != -1:
-			pi, mark = star+1, mark+1
-			ti = mark
-		default:
-			return false
-		}
+	if !doublestar.ValidatePattern(pattern) {
+		return false
 	}
-	for pi < len(p) && p[pi] == '*' {
-		pi++
-	}
-	return pi == len(p)
+	matched, err := doublestar.Match(pattern, s)
+	return err == nil && matched
 }

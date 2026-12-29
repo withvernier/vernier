@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -304,7 +304,7 @@ func (e *Autonomy) commitClaimedA4Merge(
 				return e.handleDriftedA4Veto(ctx, q, claimed, claimToken, cfg, snap, latestPlan)
 			}
 		}
-		log.Printf("autonomy A4 river auto-merge %d failed: %v", claimed.ID, mErr)
+		slog.Warn(fmt.Sprintf("autonomy A4 river auto-merge %d failed: %v", claimed.ID, mErr))
 		return e.markClaimedFailed(ctx, q, claimed, claimToken, mErr.Error())
 	}
 	mergedSHA := strings.TrimSpace(mergeRes.MergedSHA)
@@ -518,7 +518,7 @@ func startA4VetoLeaseRenewer(
 					return
 				}
 				if err != nil && mergeCtx.Err() == nil {
-					log.Printf("autonomy A4 river lease renew %d failed: %v", auditID, err)
+					slog.Warn(fmt.Sprintf("autonomy A4 river lease renew %d failed: %v", auditID, err))
 				}
 			}
 		}

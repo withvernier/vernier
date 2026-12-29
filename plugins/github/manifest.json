@@ -1,0 +1,91 @@
+{
+  "manifest_version": 1,
+  "id": "vrn-plugin-github",
+  "name": "Vernier GitHub Issues Plugin",
+  "version": "1.0.0",
+  "description": "Out-of-process GitHub Issues REST v3 plugin providing agent tools, knowledge sources, comment publishing, and Signal v1 inbound polling",
+  "capabilities": [
+    "tools.provide",
+    "source.provide",
+    "comment.publish",
+    "signal.github"
+  ],
+  "permissions": {
+    "network": [
+      "api.github.com"
+    ],
+    "secrets": [
+      "api_token"
+    ]
+  },
+  "config_schema": {
+    "fields": [
+      {
+        "name": "base_url",
+        "type": "url",
+        "description": "GitHub REST API v3 HTTPS base URL (defaults to https://api.github.com; supports GitHub Enterprise e.g. https://ghe.example.com/api/v3)",
+        "default": "https://api.github.com"
+      },
+      {
+        "name": "repository",
+        "type": "string",
+        "description": "Default GitHub repository in owner/repo format",
+        "required": true,
+        "pattern": "^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$"
+      },
+      {
+        "name": "labels",
+        "type": "string_list",
+        "description": "Optional label filter for inbound polling and default issue listing",
+        "max_length": 128
+      },
+      {
+        "name": "poll_enabled",
+        "type": "bool",
+        "description": "Enable automatic inbound GitHub Issues polling in Desk",
+        "default": true
+      },
+      {
+        "name": "include_comments",
+        "type": "bool",
+        "description": "Include issue comments during inbound polling",
+        "default": true
+      },
+      {
+        "name": "poll_interval_seconds",
+        "type": "int",
+        "description": "Polling interval in seconds for inbound GitHub Issues synchronization",
+        "default": 60,
+        "min": 5,
+        "max": 3600
+      },
+      {
+        "name": "timeout_seconds",
+        "type": "int",
+        "description": "Per-request HTTP timeout in seconds",
+        "default": 15,
+        "min": 1,
+        "max": 120
+      },
+      {
+        "name": "retry_budget_seconds",
+        "type": "int",
+        "description": "Total retry time budget in seconds for safe pre-write, HTTP 429, and HTTP 503 retries",
+        "default": 8,
+        "min": 1,
+        "max": 60
+      },
+      {
+        "name": "api_token",
+        "type": "string",
+        "description": "GitHub Personal Access Token (PAT or fine-grained token) supplied exclusively via the secrets channel",
+        "required": true,
+        "secret": true,
+        "min_length": 1,
+        "max_length": 4096
+      }
+    ]
+  },
+  "min_protocol": 1,
+  "max_protocol": 1
+}

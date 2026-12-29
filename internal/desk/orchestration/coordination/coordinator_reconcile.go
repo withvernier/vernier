@@ -3,7 +3,8 @@ package coordination
 import (
 	"context"
 	"errors"
-	"log"
+	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -215,7 +216,7 @@ func runFleetRefreshLoop(ctx context.Context, events <-chan StreamEvent, refresh
 		_, err := refresh(rCtx, ev.Kind, ev.Rev)
 		cancel()
 		if err != nil && ctx.Err() == nil {
-			log.Printf("coordinator refresh error (%s rev=%d): %v", ev.Kind, ev.Rev, err)
+			slog.Warn(fmt.Sprintf("coordinator refresh error (%s rev=%d): %v", ev.Kind, ev.Rev, err))
 			timer.Reset(retry)
 			retry = min(retry*2, fleetReconcileInterval)
 			continue

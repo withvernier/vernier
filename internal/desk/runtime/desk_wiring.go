@@ -10,7 +10,6 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path"
 	"slices"
 	"sort"
@@ -22,6 +21,7 @@ import (
 	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
+	"vernier/internal/processenv"
 	"vernier/internal/schedule"
 )
 
@@ -105,7 +105,7 @@ func ComputeUIVersion(fsys fs.ReadFileFS, root string) string {
 }
 
 func ResolveDefaultDeskPort() int {
-	if p, err := strconv.Atoi(strings.TrimSpace(os.Getenv("VRN_PORT"))); err == nil && p >= 1 && p <= 65535 {
+	if p, err := strconv.Atoi(processenv.ParseRunnerEnv(nil).Port); err == nil && p >= 1 && p <= 65535 {
 		return p
 	}
 	return 8791

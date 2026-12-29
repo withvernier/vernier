@@ -70,10 +70,10 @@ func TestErrorLoggingNilAndIgnored(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("expected 2 logged entries, got %d: %v", len(got), got)
 	}
-	if got[0] != "desk: commands.mark_failed: connection refused" {
+	if got[0] != "WARN desk: commands.mark_failed: connection refused" {
 		t.Fatalf("unexpected first log entry: %q", got[0])
 	}
-	if got[1] != "desk: unknown: unexpected failure" {
+	if got[1] != "WARN desk: unknown: unexpected failure" {
 		t.Fatalf("unexpected second log entry: %q", got[1])
 	}
 }
@@ -110,7 +110,7 @@ func TestErrorLoggingFormattedOp(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("expected 1 logged entry, got %d: %v", len(got), got)
 	}
-	if got[0] != "desk: commands.mark_succeeded(id=cmd-42): timeout" {
+	if got[0] != "WARN desk: commands.mark_succeeded(id=cmd-42): timeout" {
 		t.Fatalf("unexpected formatted log entry: %q", got[0])
 	}
 }
@@ -166,7 +166,7 @@ func TestErrorLoggingCoordinatorSSEUnmarshalLogsError(t *testing.T) {
 	}
 
 	got := sink.snapshot()
-	if len(got) != 1 || !strings.HasPrefix(got[0], "desk: coordinator.sse_unmarshal: ") {
+	if len(got) != 1 || !strings.HasPrefix(got[0], "WARN desk: coordinator.sse_unmarshal: ") {
 		t.Fatalf("expected coordinator.sse_unmarshal log, got %v", got)
 	}
 }
@@ -208,7 +208,7 @@ func TestErrorLoggingSSEUpgradeAndDeadlineBehavior(t *testing.T) {
 		t.Fatalf("expected 500 on failed SSE upgrade, got %d", w.code)
 	}
 	got := sink.snapshot()
-	if len(got) != 1 || !strings.HasPrefix(got[0], "desk: sse.upgrade: ") {
+	if len(got) != 1 || !strings.HasPrefix(got[0], "WARN desk: sse.upgrade: ") {
 		t.Fatalf("expected single sse.upgrade log (and no SetWriteDeadline noise), got %v", got)
 	}
 }

@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/bmatcuk/doublestar/v4"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/riskpath"

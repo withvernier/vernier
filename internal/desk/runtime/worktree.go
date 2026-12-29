@@ -5,7 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -162,7 +162,7 @@ func provisionNodeModulesDir(ctx context.Context, repoPath, wtPath, relParent st
 	}
 	if linfo.Mode()&os.ModeSymlink != 0 {
 		if opts.NoSharedNodeModulesSymlink {
-			log.Printf("worktree: source %s is a symlink; skipping shared node_modules in isolated mode", src)
+			slog.Warn(fmt.Sprintf("worktree: source %s is a symlink; skipping shared node_modules in isolated mode", src))
 			return
 		}
 		info, err := os.Stat(src)
@@ -185,11 +185,11 @@ func provisionNodeModulesDir(ctx context.Context, repoPath, wtPath, relParent st
 	if opts.NoSharedNodeModulesSymlink {
 		if opts.CopyFallback {
 			if !copyNodeModulesIsolated(ctx, src, dst) {
-				log.Printf("worktree: isolated node_modules copy failed for %s; skipping shared symlink fallback", dst)
+				slog.Warn(fmt.Sprintf("worktree: isolated node_modules copy failed for %s; skipping shared symlink fallback", dst))
 			}
 			return
 		}
-		log.Printf("worktree: CoW clone unavailable for %s; skipping shared mutable node_modules symlink fallback", dst)
+		slog.Warn(fmt.Sprintf("worktree: CoW clone unavailable for %s; skipping shared mutable node_modules symlink fallback", dst))
 		return
 	}
 	_ = os.Symlink(src, dst)

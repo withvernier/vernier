@@ -4,7 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
+	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -147,7 +148,7 @@ func (s *BackupScheduler) InitialWaitDuration() time.Duration {
 func (s *BackupScheduler) targetReady() bool {
 	if s.cfg.CheckTarget != nil {
 		if err := s.cfg.CheckTarget(); err != nil {
-			log.Printf("auto-backup: %v", err)
+			slog.Warn(fmt.Sprintf("auto-backup: %v", err))
 			return false
 		}
 	}
@@ -167,7 +168,7 @@ func (s *BackupScheduler) RunOnce() {
 	})
 	if err != nil {
 		if !errors.Is(err, context.Canceled) && s.ctx.Err() == nil {
-			log.Printf("auto-backup: create failed for %s: %s", s.cfg.DataDir, SanitizeDSN(err.Error()))
+			slog.Warn(fmt.Sprintf("auto-backup: create failed for %s: %s", s.cfg.DataDir, SanitizeDSN(err.Error())))
 		}
 		return
 	}
@@ -178,11 +179,11 @@ func (s *BackupScheduler) RunOnce() {
 	pruneRes, pruneErr := s.cfg.PruneFunc(runCtx, s.cfg.BackupsDir, s.cfg.Keep)
 	if pruneErr != nil {
 		if !errors.Is(pruneErr, context.Canceled) && s.ctx.Err() == nil {
-			log.Printf("auto-backup: created %s, prune failed: %v", res.Dir, pruneErr)
+			slog.Warn(fmt.Sprintf("auto-backup: created %s, prune failed: %v", res.Dir, pruneErr))
 		}
 		return
 	}
-	log.Printf("auto-backup: created %s (size=%d, kept=%d, removed=%d)", res.Dir, res.Manifest.SizeBytes, len(pruneRes.Kept), len(pruneRes.Removed))
+	slog.Info(fmt.Sprintf("auto-backup: created %s (size=%d, kept=%d, removed=%d)", res.Dir, res.Manifest.SizeBytes, len(pruneRes.Kept), len(pruneRes.Removed)))
 }
 
 // latestBackupTimestamp scans backupsDir for valid backup manifests and returns

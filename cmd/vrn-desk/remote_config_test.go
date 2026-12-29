@@ -227,6 +227,10 @@ func TestRemoteModeRAGAllowlistWorkspaceAndBranchSyncCheckout(t *testing.T) {
 }
 
 func TestResolveServeConfigDBFlagsAndWorktreeGC(t *testing.T) {
+	t.Cleanup(func() {
+		runtimeconfig.ResetCurrentSnapshot()
+		coordinator.SetDefaultContainerMode(false)
+	})
 	cfgDir := t.TempDir()
 	cfgPath := filepath.Join(cfgDir, "runtime.yaml")
 	if err := os.WriteFile(cfgPath, []byte("server:\n  db_max_conns: 32\n  worktree_gc_interval: 15m\n  worktree_gc_age: 12h\n  container_mode: true\n"), 0600); err != nil {
@@ -252,6 +256,9 @@ func TestResolveServeConfigDBFlagsAndWorktreeGC(t *testing.T) {
 		resolved.WorktreeGCInterval != 15*time.Minute || resolved.WorktreeGCAge != 12*time.Hour {
 		t.Fatalf("unexpected resolved DB/GC config: %+v", resolved)
 	}
+
+	// Reset cached snapshot containing fake pg.internal DSN before opening local managed DB.
+	runtimeconfig.ResetCurrentSnapshot()
 
 	// Verify RunWorktreeGC and startWorktreeGCLoop lifecycle cleanly prune stale merged worktrees
 	// and cancel immediately when parent context closes.

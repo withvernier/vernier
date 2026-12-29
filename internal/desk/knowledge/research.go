@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -264,7 +264,7 @@ func (s ResearchService) persistResearchSearch(ctx context.Context, q *dbgen.Que
 		Payload:   payloadJSON,
 		ExpiresAt: time.Now().UTC().Add(researchQueryCacheTTL),
 	}); err != nil {
-		log.Printf("desk: research.upsert_query_cache: %v", err)
+		slog.Warn(fmt.Sprintf("desk: research.upsert_query_cache: %v", err))
 	}
 }
 
@@ -292,7 +292,7 @@ func (s ResearchService) persistResearchPaper(ctx context.Context, q *dbgen.Quer
 		Tainted:       p.IFC.Tainted,
 		ExpiresAt:     time.Now().UTC().Add(researchPaperCacheTTL),
 	}); err != nil {
-		log.Printf("desk: research.upsert_paper_cache: %v", err)
+		slog.Warn(fmt.Sprintf("desk: research.upsert_paper_cache: %v", err))
 	}
 }
 

@@ -3,7 +3,8 @@ package desk
 import (
 	"context"
 	"errors"
-	"log"
+	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -144,7 +145,7 @@ func open(ctx context.Context, root, path, branch string, project bool, opts Opt
 			return nil, err
 		}
 		if a.pg.Source != "path" {
-			log.Printf("PostgreSQL runtime: %s (%s)", a.pg.Source, a.pg.BinDir)
+			slog.Info(fmt.Sprintf("PostgreSQL runtime: %s (%s)", a.pg.Source, a.pg.BinDir))
 		}
 	}
 	if err = initIntegrations(a, ctx, root, path, branch, project); err != nil {
@@ -164,7 +165,7 @@ func open(ctx context.Context, root, path, branch string, project bool, opts Opt
 		return nil, err
 	}
 	if err := pgops.PublishMigrationTimeout(os.Getenv("VRN_DESK_STARTUP_DIR"), settings.Startup.MigrationIdleTimeout); err != nil {
-		log.Printf("Desk: ожидание миграции по умолчанию: %v", err)
+		slog.Warn(fmt.Sprintf("Desk: ожидание миграции по умолчанию: %v", err))
 	}
 	cleanOrphanedWorktreeLocks(a, startTime)
 	if !externalDB {
@@ -213,7 +214,7 @@ func cleanOrphanedWorktreeLocks(a *App, startedBefore time.Time) {
 		}
 	}
 	if _, err := pgops.CleanOrphanedWorktreeIndexLocks(repoPaths, startedBefore); err != nil {
-		log.Printf("crash recovery: worktree lock scan warning: %v", err)
+		slog.Warn(fmt.Sprintf("crash recovery: worktree lock scan warning: %v", err))
 	}
 }
 
@@ -459,7 +460,7 @@ func closeServices(a *App) {
 	}
 	if a.started {
 		if err := a.pg.Stop(); err != nil {
-			log.Print(err)
+			slog.Warn(err.Error())
 		}
 	}
 	if a.lock != nil {

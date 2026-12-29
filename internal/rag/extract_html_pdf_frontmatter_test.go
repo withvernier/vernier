@@ -78,7 +78,18 @@ func TestMarkdownFrontmatterTitlePrecedenceAndUnclosedDelimiter(t *testing.T) {
 func TestExtractPDFWithoutConverter(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	data := makeExtractionTestPDF()
-	doc, err := Extract(t.Context(), "manual.pdf", data, ExtractOptions{})
+	// After ADR-0064 cutover, Core no longer bundles dslipak/pdf; missing pdftotext without
+	// vrn-plugin-office fails closed with ErrPDFConverterUnavailable.
+	if _, err := Extract(t.Context(), "manual.pdf", data, ExtractOptions{}); !errors.Is(err, ErrPDFConverterUnavailable) {
+		t.Fatalf("expected ErrPDFConverterUnavailable when pdftotext and plugin are absent, got %v", err)
+	}
+
+	// With vrn-plugin-office (BinaryExtractor) attached, PDF pages extract cleanly.
+	plugin := &stubBinaryExtractor{
+		exts: map[string]bool{".pdf": true},
+		doc:  finalizeDoc("manual", "# manual\n\n## Page 1\n\nFirst page\n\n## Page 3\n\nThird page Second stream\n"),
+	}
+	doc, err := Extract(t.Context(), "manual.pdf", data, ExtractOptions{BinaryExtractor: plugin})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,12 +102,13 @@ func TestExtractPDFWithoutConverter(t *testing.T) {
 		t.Fatalf("unexpected PDF text: %q", doc.Markdown)
 	}
 
-	opts := ExtractOptions{PDFConverter: &PDFToTextConverter{MaxOutputBytes: 4}}
-	if _, err := Extract(t.Context(), "manual.pdf", data, opts); !errors.Is(err, ErrPDFOutputTooLarge) {
+	chain := ChainPDFConverter(stubPDFConverter{text: "First page\f\fThird page Second stream"})
+	chain.MaxOutputBytes = 4
+	if _, err := Extract(t.Context(), "manual.pdf", data, ExtractOptions{PDFConverter: chain}); !errors.Is(err, ErrPDFOutputTooLarge) {
 		t.Fatalf("expected PDF output limit error, got %v", err)
 	}
 	if _, err := Extract(t.Context(), "invalid.pdf", []byte("invalid"), ExtractOptions{}); !errors.Is(err, ErrPDFConverterUnavailable) {
-		t.Fatalf("expected original converter error when fallback fails, got %v", err)
+		t.Fatalf("expected original converter error when pdftotext is absent, got %v", err)
 	}
 }
 

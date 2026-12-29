@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 const (
@@ -203,20 +203,6 @@ func extractPDFBytes(ctx context.Context, stem string, data []byte, conv PDFConv
 	rawText, err := conv.ConvertPDF(ctx, tmpPath)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
-	}
-	if errors.Is(err, ErrPDFConverterUnavailable) {
-		maxBytes := DefaultPDFMaxOutputBytes
-		switch c := conv.(type) {
-		case *PDFToTextConverter:
-			maxBytes = c.MaxOutputBytes
-		case *PDFConverterChain:
-			maxBytes = c.MaxOutputBytes
-		}
-		text, fallbackErr := readPDFText(ctx, data, maxBytes)
-		if fallbackErr != nil {
-			return nil, errors.Join(err, fallbackErr)
-		}
-		rawText, err = text, nil
 	}
 	if err != nil {
 		return nil, err

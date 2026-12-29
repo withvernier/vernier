@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/google/renameio/v2"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 // ProfileConfig describes a named remote Vernier server profile stored in config.yaml.

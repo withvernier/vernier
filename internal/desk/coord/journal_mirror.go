@@ -84,8 +84,22 @@ func (e Journal) computeProjectSkillSHA() string {
 	return ""
 }
 
-func (e Journal) MirrorPath(entryDate string) (string, error) {
-	base := strings.TrimSpace(os.Getenv("VRN_JOURNAL_DIR"))
+// JournalMirrorConfig controls where derived Markdown journal mirrors are written.
+type JournalMirrorConfig struct {
+	Dir string
+}
+
+// ResolveJournalMirrorConfig resolves the journal mirror directory from an environment lookup.
+func ResolveJournalMirrorConfig(lookup func(string) (string, bool)) JournalMirrorConfig {
+	if lookup == nil {
+		lookup = os.LookupEnv
+	}
+	dir, _ := lookup("VRN_JOURNAL_DIR")
+	return JournalMirrorConfig{Dir: strings.TrimSpace(dir)}
+}
+
+func (e Journal) MirrorPathWithConfig(entryDate string, cfg JournalMirrorConfig) (string, error) {
+	base := strings.TrimSpace(cfg.Dir)
 	if base == "" {
 		home, err := os.UserHomeDir()
 		if err != nil || strings.TrimSpace(home) == "" {
@@ -94,6 +108,10 @@ func (e Journal) MirrorPath(entryDate string) (string, error) {
 		base = filepath.Join(home, ".vernier", "journal")
 	}
 	return filepath.Join(base, SafeJournalProjectSlug(e.Project), entryDate+".md"), nil
+}
+
+func (e Journal) MirrorPath(entryDate string) (string, error) {
+	return e.MirrorPathWithConfig(entryDate, ResolveJournalMirrorConfig(nil))
 }
 
 func (e Journal) syncJournalDateMirror(ctx context.Context, entryDate string) error {

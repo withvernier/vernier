@@ -12,7 +12,7 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 
 	"vernier/internal/agentcli"
 	"vernier/internal/processenv"

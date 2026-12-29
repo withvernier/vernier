@@ -1,3 +1,4 @@
+-- name: GetDeskStateSummaryJSON :one
 WITH open_tasks_base AS (
   SELECT t.id, t.title, t.kind, t.parent_id, i.number, i.repo, i.branch, i.updated_rev,
          t.closed_status, t.closed_reason, t.superseded_by_task, t.closed_at
@@ -504,4 +505,4 @@ SELECT jsonb_build_object(
     ORDER BY o.detected_at DESC, o.id DESC
     LIMIT 50
  ) x),'[]'::jsonb)
-)
+)::jsonb AS state;

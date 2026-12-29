@@ -5,7 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 	"time"
 	"unicode"
@@ -135,7 +135,7 @@ func (b *TelegramBridge) runPromptWorker(ctx context.Context, ev TelegramInbound
 		return
 	}
 	if err != nil {
-		log.Printf("telegram bridge: coordinator prompt failed: %v", sanitizeTelegramErrorForLog(err))
+		slog.Warn(fmt.Sprintf("telegram bridge: coordinator prompt failed: %v", sanitizeTelegramErrorForLog(err)))
 		b.sendReply(ctx, ev, formatTelegramErrorReply(err))
 		return
 	}
@@ -179,7 +179,7 @@ func (b *TelegramBridge) sendTypingBestEffort(ctx context.Context) {
 		return
 	}
 	if err := c.SendChatAction(ctx, b.pluginID, "typing"); err != nil {
-		log.Printf("telegram bridge: chat_action typing failed: %v", sanitizeTelegramErrorForLog(err))
+		slog.Warn(fmt.Sprintf("telegram bridge: chat_action typing failed: %v", sanitizeTelegramErrorForLog(err)))
 	}
 }
 
@@ -358,7 +358,7 @@ func formatPendingSectionHTML(title string, items []TelegramPendingItem, redacti
 }
 
 func (b *TelegramBridge) handleGateError(ctx context.Context, ev TelegramInboundEvent, cmd pluginapi.IngressCommand, err error) {
-	log.Printf("telegram bridge: inbound %s (update=%s) failed: %v", cmd.Kind, cmd.UpdateID, sanitizeTelegramErrorForLog(err))
+	slog.Warn(fmt.Sprintf("telegram bridge: inbound %s (update=%s) failed: %v", cmd.Kind, cmd.UpdateID, sanitizeTelegramErrorForLog(err)))
 	if !b.shouldReplyToGateError(cmd, err) {
 		return
 	}
@@ -400,7 +400,7 @@ func (b *TelegramBridge) sendReplyFull(ctx context.Context, ev TelegramInboundEv
 		return
 	}
 	if err := plugins.CheckOutboundCommentSafe(text); err != nil {
-		log.Printf("telegram bridge: outbound reply blocked by secret filter: %v", err)
+		slog.Warn(fmt.Sprintf("telegram bridge: outbound reply blocked by secret filter: %v", err))
 		text, parseMode, awaitingReturnReason, replyMarkup = telegramSecretBlockedMsg, "", false, nil
 	}
 	chunks := chunkTelegramMessage(text, parseMode, maxTelegramReplyRunes)
@@ -422,7 +422,7 @@ func (b *TelegramBridge) sendReplyFull(ctx context.Context, ev TelegramInboundEv
 			ReplyMarkup:           markup,
 			DisableWebPagePreview: true,
 		}); err != nil {
-			log.Printf("telegram bridge: reply delivery failed (chunk %d/%d): %v", i+1, len(chunks), sanitizeTelegramErrorForLog(err))
+			slog.Warn(fmt.Sprintf("telegram bridge: reply delivery failed (chunk %d/%d): %v", i+1, len(chunks), sanitizeTelegramErrorForLog(err)))
 			return
 		}
 	}

@@ -3,7 +3,8 @@ package pgops
 import (
 	"context"
 	"errors"
-	"log"
+	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -78,7 +79,7 @@ func CleanOrphanedWorktreeIndexLocks(repoPaths []string, startedBefore time.Time
 				continue
 			}
 			if GitActiveProcessCheckFn(wtPath, lockPath, entry.Name()) {
-				log.Printf("crash recovery: keeping %s because an active git process uses this worktree", lockPath)
+				slog.Info(fmt.Sprintf("crash recovery: keeping %s because an active git process uses this worktree", lockPath))
 				continue
 			}
 			if err := os.Remove(lockPath); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -87,7 +88,7 @@ func CleanOrphanedWorktreeIndexLocks(repoPaths []string, startedBefore time.Time
 				}
 				continue
 			}
-			log.Printf("crash recovery: removed orphaned coordinator worktree lock %s (mtime=%s)", lockPath, info.ModTime().UTC().Format(time.RFC3339))
+			slog.Warn(fmt.Sprintf("crash recovery: removed orphaned coordinator worktree lock %s (mtime=%s)", lockPath, info.ModTime().UTC().Format(time.RFC3339)))
 			removed = append(removed, lockPath)
 		}
 	}

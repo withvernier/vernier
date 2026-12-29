@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
-	"log"
+	"log/slog"
 	"regexp"
 	"strconv"
 	"strings"
@@ -387,7 +387,7 @@ func (b *TelegramBridge) deliverAsyncReloadNotification(notif TelegramReloadNoti
 func (b *TelegramBridge) sendReloadNotification(ctx context.Context, notif TelegramReloadNotification) {
 	text := formatReloadNotificationHTML(notif)
 	if err := plugins.CheckOutboundCommentSafe(text); err != nil {
-		log.Printf("telegram bridge: reload notification blocked by secret filter: %v", err)
+		slog.Warn(fmt.Sprintf("telegram bridge: reload notification blocked by secret filter: %v", err))
 		text = telegramSecretBlockedMsg
 		_, _ = b.client.Reply(ctx, b.pluginID, TelegramReplyParams{Text: text, DisableWebPagePreview: true})
 		return
@@ -397,7 +397,7 @@ func (b *TelegramBridge) sendReloadNotification(ctx context.Context, notif Teleg
 		ParseMode:             telegramParseModeHTML,
 		DisableWebPagePreview: true,
 	}); err != nil {
-		log.Printf("telegram bridge: reload notification delivery failed: %v", sanitizeTelegramErrorForLog(err))
+		slog.Warn(fmt.Sprintf("telegram bridge: reload notification delivery failed: %v", sanitizeTelegramErrorForLog(err)))
 	}
 }
 

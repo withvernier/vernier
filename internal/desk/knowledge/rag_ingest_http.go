@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -104,7 +104,7 @@ func writeRAGIngestError(w http.ResponseWriter, r *http.Request, err error) {
 		deskkit.WriteSecurityError(w, r, requestErr.status, requestErr.message)
 		return
 	}
-	log.Printf("RAG ingest: %v", err)
+	slog.Warn(fmt.Sprintf("RAG ingest: %v", err))
 	deskkit.WriteSecurityError(w, r, http.StatusInternalServerError, deskkit.InternalAPIErrorMessage)
 }
 

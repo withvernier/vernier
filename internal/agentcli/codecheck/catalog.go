@@ -291,12 +291,19 @@ func runArchCheckReflexion(opts ArchCheckOptions) (object, error) {
 	if err != nil {
 		return nil, err
 	}
+	envHygiene, err := checkEnvHygieneGit(context.Background(), opts.Dir, opts.BaseRef)
+	if err != nil {
+		return nil, err
+	}
 	out := FormatReflexionOutput(catalog.Architecture, report, opts.Strict, opts.Full || opts.Verbose)
 	if !ratchet.OK {
 		out["adr_mediation_ratchet"] = ratchet
 	}
 	if !deskSQL.OK {
 		out["desk_inline_sql"] = deskSQL
+	}
+	if !envHygiene.OK {
+		out["env_hygiene"] = envHygiene
 	}
 	if !opts.ReportOnly && !report.OK {
 		return out, fmt.Errorf("обнаружены расхождения архитектуры (divergences): %d", len(report.Divergences))
@@ -314,6 +321,13 @@ func runArchCheckReflexion(opts ArchCheckOptions) (object, error) {
 			out["remediation"] = deskSQL.Remediation
 		}
 		return out, formatDeskInlineSQLError(deskSQL)
+	}
+	if opts.Strict && !opts.ReportOnly && !envHygiene.OK {
+		out["ok"] = false
+		if out["remediation"] == nil && envHygiene.Remediation != nil {
+			out["remediation"] = envHygiene.Remediation
+		}
+		return out, formatEnvHygieneError(envHygiene)
 	}
 	return out, nil
 }
@@ -404,7 +418,75 @@ func checkErosionAgainstBase(ctx context.Context, dir, baseRef string, budget op
 	return report, err
 }
 
+func checkEnvHygieneGit(ctx context.Context, dir, explicitBase string) (openspec.EnvHygieneReport, error) {
+	if strings.TrimSpace(dir) == "" {
+		dir = "."
+	}
+	explicitBase = strings.TrimSpace(explicitBase)
+	if explicitBase != "" && strings.Trim(explicitBase, "0") == "" && len(explicitBase) >= 40 {
+		return openspec.EnvHygieneReport{}, fmt.Errorf("базовый коммит %q недоступен (нулевой SHA)", explicitBase)
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return openspec.EnvHygieneReport{}, err
+	}
+	if physical, err := filepath.EvalSymlinks(absDir); err == nil {
+		absDir = physical
+	}
+	headReport, err := openspec.CheckEnvHygiene(absDir)
+	if err != nil || (headReport.OK && explicitBase == "") {
+		return headReport, err
+	}
+	root, err := deskclient.GitResolveTopLevel(ctx, absDir)
+	if err != nil {
+		if explicitBase != "" {
+			return openspec.EnvHygieneReport{}, fmt.Errorf("базовое сравнение env-hygiene недоступно: %w", err)
+		}
+		return headReport, nil
+	}
+	ref, baseSHA, err := resolveRatchetBaseRef(ctx, root, explicitBase)
+	if err != nil {
+		if explicitBase != "" {
+			return openspec.EnvHygieneReport{}, fmt.Errorf("базовый коммит %q недоступен: %w", explicitBase, err)
+		}
+		return headReport, nil
+	}
+	if baseSHA == "" || headReport.OK {
+		headReport.BaseRef, headReport.BaseSHA = ref, baseSHA
+		return headReport, nil
+	}
+	relSub := "."
+	if rel, rerr := filepath.Rel(root, absDir); rerr == nil {
+		if rel = filepath.ToSlash(rel); rel != "." && !strings.HasPrefix(rel, "..") {
+			relSub = rel
+		}
+	}
+	baseFS, err := gitTreeFSFiltered(ctx, root, baseSHA, "internal", relSub, openspec.IsEnvHygieneCheckedPath)
+	if err != nil {
+		return openspec.EnvHygieneReport{}, fmt.Errorf("не удалось прочитать базовое дерево %s для проверки env-hygiene: %w", baseSHA, err)
+	}
+	baseReport, err := openspec.CheckEnvHygieneFS(baseFS)
+	if err != nil {
+		return openspec.EnvHygieneReport{}, fmt.Errorf("проверка env-hygiene базового коммита %s: %w", baseSHA, err)
+	}
+	report := openspec.CompareEnvHygieneReports(&baseReport, headReport)
+	report.BaseRef, report.BaseSHA = ref, baseSHA
+	return report, nil
+}
+
+func formatEnvHygieneError(report openspec.EnvHygieneReport) error {
+	if len(report.Violations) == 0 {
+		return fmt.Errorf("нарушение ADR-0065 (arch.env-hygiene): прямой доступ к env в доменном пакете")
+	}
+	first := report.Violations[0]
+	return fmt.Errorf("нарушение ADR-0065 (arch.env-hygiene): %d нарушений, первое: %s:%d %s", len(report.Violations), first.File, first.Line, first.Snippet)
+}
+
 func gitTreeFSForErosion(ctx context.Context, root, sha string) (fs.FS, error) {
+	return gitTreeFSFiltered(ctx, root, sha, "", "", IncludeInErosionTree)
+}
+
+func gitTreeFSFiltered(ctx context.Context, root, sha, pathSpec, relSub string, include func(rel string) bool) (fs.FS, error) {
 	const maxFiles, maxBytes = 16384, 64 << 20
 	runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -414,7 +496,15 @@ func gitTreeFSForErosion(ctx context.Context, root, sha string) (fs.FS, error) {
 		cmd.Env, cmd.Stdin = gitEnv, stdin
 		return cmd.Output()
 	}
-	listRaw, err := runGit(nil, "--literal-pathspecs", "ls-tree", "-rlz", "--full-tree", sha)
+	prefix := ""
+	if relSub != "" && relSub != "." {
+		prefix = strings.TrimSuffix(relSub, "/") + "/"
+	}
+	lsArgs := []string{"--literal-pathspecs", "ls-tree", "-rlz", "--full-tree", sha}
+	if pathSpec != "" {
+		lsArgs = append(lsArgs, "--", prefix+pathSpec)
+	}
+	listRaw, err := runGit(nil, lsArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("git ls-tree %s: %w", sha, err)
 	}
@@ -425,7 +515,17 @@ func gitTreeFSForErosion(ctx context.Context, root, sha string) (fs.FS, error) {
 	entries, batchInput, total := []blobEntry(nil), strings.Builder{}, 0
 	for line := range strings.SplitSeq(string(listRaw), "\x00") {
 		meta, name, ok := strings.Cut(line, "\t")
-		if !ok || !IncludeInErosionTree(name) {
+		if !ok {
+			continue
+		}
+		rel := name
+		if prefix != "" {
+			if !strings.HasPrefix(name, prefix) {
+				continue
+			}
+			rel = strings.TrimPrefix(name, prefix)
+		}
+		if !include(rel) {
 			continue
 		}
 		fields := strings.Fields(meta)
@@ -437,7 +537,7 @@ func gitTreeFSForErosion(ctx context.Context, root, sha string) (fs.FS, error) {
 			return nil, errors.New("превышен лимит чтения дерева Git")
 		}
 		total += sz
-		entries = append(entries, blobEntry{path: name, oid: fields[2], size: sz})
+		entries = append(entries, blobEntry{path: rel, oid: fields[2], size: sz})
 		batchInput.WriteString(fields[2] + "\n")
 	}
 	mapFS := make(fstest.MapFS, len(entries))

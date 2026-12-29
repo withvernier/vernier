@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
-	"log"
+	"log/slog"
 	"maps"
 	"regexp"
 	"strconv"
@@ -132,7 +132,7 @@ func (b *TelegramBridge) loadDeveloperModeFromStore(ctx context.Context) {
 	defer cancel()
 	st, err := b.stateWire.store.Load(loadCtx)
 	if err != nil {
-		log.Printf("telegram bridge: failed to load developer_mode: %v", sanitizeTelegramErrorForLog(err))
+		slog.Warn(fmt.Sprintf("telegram bridge: failed to load developer_mode: %v", sanitizeTelegramErrorForLog(err)))
 		return
 	}
 	b.mu.Lock()
@@ -322,7 +322,7 @@ func (b *TelegramBridge) routeDeveloperEvent(ctx context.Context, cmd pluginapi.
 		b.replyDeveloperPanel(ctx, cmd.ChatType, false, ev)
 	case "on", "off", "toggle":
 		if err := b.SetDeveloperMode(ctx, map[string]bool{"on": true, "off": false, "toggle": !b.DeveloperMode()}[action]); err != nil {
-			log.Printf("telegram bridge: persist developer_mode failed: %v", sanitizeTelegramErrorForLog(err))
+			slog.Warn(fmt.Sprintf("telegram bridge: persist developer_mode failed: %v", sanitizeTelegramErrorForLog(err)))
 		}
 		b.replyDeveloperPanel(ctx, cmd.ChatType, isCallback, ev)
 	case "prune:cancel":

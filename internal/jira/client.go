@@ -75,34 +75,71 @@ type Client struct {
 	retry RetryConfig
 }
 
-// FromEnv returns nil, nil when neither Jira setting is configured.
-func FromEnv() (*Client, error) {
-	base := os.Getenv("VRN_JIRA_URL")
-	token := os.Getenv("VRN_JIRA_TOKEN")
-	if base == "" && token == "" {
-		return nil, nil
+// Config holds validated Jira endpoint, credentials, and HTTP/retry settings
+// injected from the centralized configuration loader.
+type Config struct {
+	BaseURL     string
+	Token       string
+	Timeout     time.Duration
+	RetryBudget time.Duration
+}
+
+// ConfigFromRuntime builds a Jira Config from preloaded runtimeconfig.Integrations
+// and an optional lookup function for VRN_JIRA_URL and VRN_JIRA_TOKEN.
+func ConfigFromRuntime(integrations runtimeconfig.Integrations, lookup func(string) string) Config {
+	var base, token string
+	if lookup != nil {
+		base = lookup("VRN_JIRA_URL")
+		token = lookup("VRN_JIRA_TOKEN")
 	}
+	return Config{
+		BaseURL:     base,
+		Token:       token,
+		Timeout:     integrations.JiraTimeout,
+		RetryBudget: integrations.JiraRetryBudget,
+	}
+}
+
+func validateClientEndpointAndToken(base, token string) (string, error) {
 	u, err := url.Parse(base)
 	if err != nil || u.Hostname() == "" || u.User != nil || strings.ContainsAny(base, "?#%\\") ||
 		(u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "::1"))) {
-		return nil, errors.New("укажите HTTPS-адрес Jira без учётных данных и параметров")
+		return "", errors.New("укажите HTTPS-адрес Jira без учётных данных и параметров")
 	}
 	u.Path = strings.TrimSuffix(u.Path, "/")
 	if u.Path != "" && (!contextPath.MatchString(u.Path) || u.JoinPath().Path != u.Path) {
-		return nil, errors.New("некорректный базовый путь Jira")
+		return "", errors.New("некорректный базовый путь Jira")
 	}
 	if !bearer.MatchString(token) {
-		return nil, errors.New("укажите корректный VRN_JIRA_TOKEN")
+		return "", errors.New("укажите корректный VRN_JIRA_TOKEN")
 	}
-	cfg, err := runtimeconfig.Load()
+	return u.String(), nil
+}
+
+// New constructs a Jira Client from explicit configuration.
+// Returns nil, nil when both BaseURL and Token are empty.
+func New(cfg Config) (*Client, error) {
+	if cfg.BaseURL == "" && cfg.Token == "" {
+		return nil, nil
+	}
+	normalizedURL, err := validateClientEndpointAndToken(cfg.BaseURL, cfg.Token)
 	if err != nil {
 		return nil, err
 	}
+	defaults := runtimeconfig.Defaults().Integrations
+	timeout := cfg.Timeout
+	if timeout <= 0 {
+		timeout = defaults.JiraTimeout
+	}
+	retryBudget := cfg.RetryBudget
+	if retryBudget <= 0 {
+		retryBudget = defaults.JiraRetryBudget
+	}
 	return &Client{
-		base: u.String(), token: token,
-		retry: RetryConfig{MaxElapsedTime: cfg.Integrations.JiraRetryBudget},
+		base: normalizedURL, token: cfg.Token,
+		retry: RetryConfig{MaxElapsedTime: retryBudget},
 		http: &http.Client{
-			Timeout: cfg.Integrations.JiraTimeout,
+			Timeout: timeout,
 			Transport: &http.Transport{
 				MaxResponseHeaderBytes: 32 << 10,
 				IdleConnTimeout:        30 * time.Second,
@@ -110,6 +147,48 @@ func FromEnv() (*Client, error) {
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}, nil
+}
+
+func loadIntegrationsConfig() (runtimeconfig.Integrations, error) {
+	if snap := runtimeconfig.CurrentSnapshot(); snap != nil {
+		return snap.Config.Integrations, nil
+	}
+	rc, err := runtimeconfig.Load()
+	if err != nil {
+		return runtimeconfig.Integrations{}, err
+	}
+	return rc.Integrations, nil
+}
+
+// FromLookup loads Jira configuration via runtimeconfig and the provided lookup function.
+// Returns nil, nil when neither VRN_JIRA_URL nor VRN_JIRA_TOKEN is configured.
+func FromLookup(lookup func(string) string) (*Client, error) {
+	if lookup == nil {
+		return nil, nil
+	}
+	base := lookup("VRN_JIRA_URL")
+	token := lookup("VRN_JIRA_TOKEN")
+	if base == "" && token == "" {
+		return nil, nil
+	}
+	if _, err := validateClientEndpointAndToken(base, token); err != nil {
+		return nil, err
+	}
+	integrations, err := loadIntegrationsConfig()
+	if err != nil {
+		return nil, err
+	}
+	return New(Config{
+		BaseURL:     base,
+		Token:       token,
+		Timeout:     integrations.JiraTimeout,
+		RetryBudget: integrations.JiraRetryBudget,
+	})
+}
+
+// FromEnv returns nil, nil when neither Jira setting is configured.
+func FromEnv() (*Client, error) {
+	return FromLookup(os.Getenv)
 }
 
 // BaseURL identifies the Jira instance to display before consent.

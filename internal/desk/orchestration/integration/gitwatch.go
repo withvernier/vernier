@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"maps"
 	"os"
 	"os/exec"
@@ -19,6 +19,7 @@ import (
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/knowledge"
 	"vernier/internal/gitcheck"
+	"vernier/internal/runtimeconfig"
 )
 
 // WatchGit records inclusion in the local target branch until ctx is canceled.
@@ -31,19 +32,19 @@ func (a *Service) WatchGit(ctx context.Context) {
 	seen := make(map[WatchedBranch]BranchPair)
 	for ctx.Err() == nil {
 		if err := a.ObserveGit(ctx); err != nil && ctx.Err() == nil {
-			log.Printf("Не удалось сохранить результат проверки Git: %T", err)
+			slog.Warn(fmt.Sprintf("Не удалось сохранить результат проверки Git: %T", err))
 		}
 		if err := a.ObserveOutOfBandCommits(ctx); err != nil && ctx.Err() == nil {
-			log.Printf("Проверка прямых коммитов в целевую ветку отложена: %T", err)
+			slog.Warn(fmt.Sprintf("Проверка прямых коммитов в целевую ветку отложена: %T", err))
 		}
 		if err := a.CheckBranches(ctx, seen); err != nil && ctx.Err() == nil {
-			log.Printf("Проверка конфликтов Git отложена: %T", err)
+			slog.Warn(fmt.Sprintf("Проверка конфликтов Git отложена: %T", err))
 		}
 		if err := a.RefreshKnowledge(ctx); err != nil && ctx.Err() == nil {
-			log.Printf("Проверка знаний после слияния отложена: %T", err)
+			slog.Warn(fmt.Sprintf("Проверка знаний после слияния отложена: %T", err))
 		}
 		if err := a.ObserveSearchIndex(ctx); err != nil && ctx.Err() == nil {
-			log.Printf("Проверка свежести поискового индекса отложена: %T", err)
+			slog.Warn(fmt.Sprintf("Проверка свежести поискового индекса отложена: %T", err))
 		}
 		a.TriggerHybridWarmup()
 		select {
@@ -89,8 +90,18 @@ func (a *Service) watchedRepos(ctx context.Context, includeOpenTaskBranches bool
 	return out
 }
 
+func effectiveGitConfig() runtimeconfig.Git {
+	if snap := runtimeconfig.CurrentSnapshot(); snap != nil {
+		return snap.Config.Git
+	}
+	if snap, err := runtimeconfig.LoadSnapshot(runtimeconfig.LoadOptions{}); err == nil && snap != nil {
+		return snap.Config.Git
+	}
+	return runtimeconfig.Git{}
+}
+
 func configuredIntegrationRemote() string {
-	if r := strings.TrimSpace(os.Getenv("VRN_GIT_REMOTE")); r != "" {
+	if r := strings.TrimSpace(effectiveGitConfig().Remote); r != "" {
 		return r
 	}
 	return "origin"
@@ -113,15 +124,20 @@ func runBestEffortRemoteGit(ctx context.Context, repoPath string, args ...string
 // A working project observes its active branch, base branch, and any branch with open tasks.
 func (a *Service) ObserveGit(ctx context.Context) error {
 	repos := a.watchedRepos(ctx, true)
-	if os.Getenv("VRN_GIT_AUTO_FETCH") == "1" {
-		remote, seen := configuredIntegrationRemote(), make(map[string]bool, len(repos))
+	gitCfg := effectiveGitConfig()
+	if runtimeconfig.BoolValue(gitCfg.AutoFetch, false) {
+		remote := strings.TrimSpace(gitCfg.Remote)
+		if remote == "" {
+			remote = "origin"
+		}
+		seen := make(map[string]bool, len(repos))
 		for _, repo := range repos {
 			if ctx.Err() != nil || repo.Path == "" || seen[repo.Path] {
 				continue
 			}
 			seen[repo.Path] = true
 			if err := runBestEffortRemoteGit(ctx, repo.Path, "fetch", "--prune", "--", remote); err != nil && ctx.Err() == nil {
-				log.Printf("Автообновление Git fetch --prune %s для %s пропущено: %v", remote, repo.Key, err)
+				slog.Warn(fmt.Sprintf("Автообновление Git fetch --prune %s для %s пропущено: %v", remote, repo.Key, err))
 			}
 		}
 	}
@@ -136,7 +152,7 @@ func (a *Service) ObserveGit(ctx context.Context) error {
 				errs = append(errs, err)
 				break
 			}
-			log.Printf("Наблюдение Git для %s (%s) завершилось ошибкой: %v", repo.Key, repo.Branch, err)
+			slog.Warn(fmt.Sprintf("Наблюдение Git для %s (%s) завершилось ошибкой: %v", repo.Key, repo.Branch, err))
 			errs = append(errs, err)
 		}
 	}

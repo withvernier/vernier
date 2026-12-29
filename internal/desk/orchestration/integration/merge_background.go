@@ -2,7 +2,8 @@ package integration
 
 import (
 	"context"
-	"log"
+	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -97,7 +98,7 @@ func (a *Service) finishMerge(ctx context.Context, id string, input MergeRequest
 	defer func() {
 		// A background goroutine runs outside the HTTP recovery middleware.
 		if failure := recover(); failure != nil {
-			log.Printf("Слияние прервано: %T", failure)
+			slog.Warn(fmt.Sprintf("Слияние прервано: %T", failure))
 		}
 		// A failed receipt write must not leave the UI waiting for a worker that exited.
 		save, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -108,7 +109,7 @@ func (a *Service) finishMerge(ctx context.Context, id string, input MergeRequest
 			CommandID:      id,
 			ExpectedStatus: a.ReservedStatus,
 		}); err != nil {
-			log.Printf("Не удалось сверить запись слияния: %T", err)
+			slog.Warn(fmt.Sprintf("Не удалось сверить запись слияния: %T", err))
 		}
 		w.mu.Lock()
 		defer w.mu.Unlock()
@@ -164,7 +165,7 @@ func (a *Service) finishMergeBatch(
 	w := a.Worker
 	defer func() {
 		if failure := recover(); failure != nil {
-			log.Printf("Пакетное слияние прервано: %T", failure)
+			slog.Warn(fmt.Sprintf("Пакетное слияние прервано: %T", failure))
 		}
 		save, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -174,7 +175,7 @@ func (a *Service) finishMergeBatch(
 			CommandID:      id,
 			ExpectedStatus: a.ReservedStatus,
 		}); err != nil {
-			log.Printf("Не удалось сверить запись пакетного слияния: %T", err)
+			slog.Warn(fmt.Sprintf("Не удалось сверить запись пакетного слияния: %T", err))
 		}
 		w.mu.Lock()
 		defer w.mu.Unlock()

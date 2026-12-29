@@ -5,7 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -309,7 +309,7 @@ func (b *TelegramBridge) pollLoop(ctx context.Context, done chan struct{}) {
 			return
 		}
 		if err != nil {
-			log.Printf("telegram bridge: poll failed: %v", sanitizeTelegramErrorForLog(err))
+			slog.Warn(fmt.Sprintf("telegram bridge: poll failed: %v", sanitizeTelegramErrorForLog(err)))
 			wait, backoff = backoff, min(backoff*2, b.maxBackoff)
 		} else {
 			backoff = b.pollInterval

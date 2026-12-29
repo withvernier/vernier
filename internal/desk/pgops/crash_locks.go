@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
@@ -197,7 +197,7 @@ func cleanupStalePostgresLocks(pgData, socketDir string) (cleaned bool, err erro
 		if errors.Is(readErr, os.ErrNotExist) {
 			removedSock, sockErr := removeStalePostgresSocketFiles(socketDir)
 			if removedSock > 0 {
-				log.Printf("crash recovery: removed %d stale PostgreSQL socket lock file(s) in %s (no postmaster.pid)", removedSock, socketDir)
+				slog.Info(fmt.Sprintf("crash recovery: removed %d stale PostgreSQL socket lock file(s) in %s (no postmaster.pid)", removedSock, socketDir))
 				return true, sockErr
 			}
 			return false, sockErr
@@ -211,9 +211,9 @@ func cleanupStalePostgresLocks(pgData, socketDir string) (cleaned bool, err erro
 		if live {
 			return false, nil
 		}
-		log.Printf("crash recovery: removing stale %s (%s)", pidPath, reason)
+		slog.Warn(fmt.Sprintf("crash recovery: removing stale %s (%s)", pidPath, reason))
 	} else {
-		log.Printf("crash recovery: removing malformed %s (%v)", pidPath, parseErr)
+		slog.Warn(fmt.Sprintf("crash recovery: removing malformed %s (%v)", pidPath, parseErr))
 	}
 
 	if err := os.Remove(pidPath); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -221,7 +221,7 @@ func cleanupStalePostgresLocks(pgData, socketDir string) (cleaned bool, err erro
 	}
 	removedSock, sockErr := removeStalePostgresSocketFiles(socketDir)
 	if removedSock > 0 {
-		log.Printf("crash recovery: removed %d stale PostgreSQL socket/lock file(s) in %s", removedSock, socketDir)
+		slog.Info(fmt.Sprintf("crash recovery: removed %d stale PostgreSQL socket/lock file(s) in %s", removedSock, socketDir))
 	}
 	return true, sockErr
 }

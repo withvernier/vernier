@@ -3,7 +3,8 @@ package integration
 import (
 	"context"
 	"errors"
-	"log"
+	"fmt"
+	"log/slog"
 	"slices"
 
 	"vernier/internal/desk/dbgen"
@@ -117,7 +118,7 @@ func (a *Service) TryPairAutoMerge(ctx context.Context, repo gitcheck.Repository
 	release()
 	a.observeMergedRepoDetached(ctx, repo, "после pair-слияния")
 	if logErr != nil {
-		log.Printf("Не удалось записать harness_merge_log после pair-слияния: %v", logErr)
+		slog.Warn(fmt.Sprintf("Не удалось записать harness_merge_log после pair-слияния: %v", logErr))
 		return true, logErr
 	}
 	return true, nil

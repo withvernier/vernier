@@ -5,19 +5,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/alecthomas/kong"
+
 	"vernier/internal/agentcli"
 	"vernier/internal/agentcli/deskclient"
+	"vernier/internal/runtimeconfig"
 )
 
 func init() {
@@ -65,35 +66,37 @@ func runRAGCommandEnv(env *ctxRunEnv, args []string) error {
 }
 
 func runRAGMount(env *ctxRunEnv, args []string) error {
-	fs := flag.NewFlagSet("rag mount", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	key := fs.String("key", "", "")
-	dir := fs.String("path", "", "")
-	title := fs.String("title", "", "")
-	authority := fs.Int("authority", 3, "")
-	trust := fs.String("trust", "trusted", "")
-	if err := fs.Parse(normalizeRAGFlags(args)); err != nil || fs.NArg() > 0 {
+	var cli struct {
+		Key       string   `name:"key"`
+		Path      string   `name:"path"`
+		Title     string   `name:"title"`
+		Authority int      `name:"authority" default:"3"`
+		Trust     string   `name:"trust" default:"trusted"`
+		Extra     []string `arg:"" optional:""`
+	}
+	valueFlags := map[string]bool{"key": true, "path": true, "title": true, "authority": true, "trust": true}
+	if err := parseRAGKong("rag mount", &cli, args, valueFlags, nil); err != nil || len(cli.Extra) > 0 {
 		return errors.New("использование: vrn rag mount -key KEY -path DIR [-title TITLE] [-authority 1..4] [-trust trusted|untrusted]")
 	}
-	if strings.TrimSpace(*key) == "" || strings.TrimSpace(*dir) == "" {
+	if strings.TrimSpace(cli.Key) == "" || strings.TrimSpace(cli.Path) == "" {
 		return errors.New("укажите -key и -path")
 	}
-	absDir, err := filepath.Abs(strings.TrimSpace(*dir))
+	absDir, err := filepath.Abs(strings.TrimSpace(cli.Path))
 	if err != nil {
 		return fmt.Errorf("некорректный -path: %w", err)
 	}
-	if *authority < 1 || *authority > 4 {
+	if cli.Authority < 1 || cli.Authority > 4 {
 		return errors.New("-authority должен быть в диапазоне 1..4")
 	}
-	t := strings.ToLower(strings.TrimSpace(*trust))
+	t := strings.ToLower(strings.TrimSpace(cli.Trust))
 	if t != "trusted" && t != "untrusted" {
 		return errors.New("-trust должен быть trusted или untrusted")
 	}
 	payload := map[string]any{
-		"source_key": strings.TrimSpace(*key),
-		"title":      strings.TrimSpace(*title),
+		"source_key": strings.TrimSpace(cli.Key),
+		"title":      strings.TrimSpace(cli.Title),
 		"root_path":  absDir,
-		"authority":  *authority,
+		"authority":  cli.Authority,
 		"trust":      t,
 	}
 	raw, err := callDeskOperatorRAG(env, http.MethodPost, "/api/rag/sources", payload, 15*time.Second)
@@ -104,10 +107,14 @@ func runRAGMount(env *ctxRunEnv, args []string) error {
 }
 
 func runRAGUnmount(env *ctxRunEnv, args []string) error {
-	if len(args) != 1 || strings.TrimSpace(args[0]) == "" || strings.HasPrefix(args[0], "-") {
+	var cli struct {
+		Key   string   `arg:""`
+		Extra []string `arg:"" optional:""`
+	}
+	if err := parseRAGKong("rag unmount", &cli, args, nil, nil); err != nil || len(cli.Extra) > 0 || strings.TrimSpace(cli.Key) == "" || strings.HasPrefix(cli.Key, "-") {
 		return errors.New("использование: vrn rag unmount <KEY>")
 	}
-	key := strings.TrimSpace(args[0])
+	key := strings.TrimSpace(cli.Key)
 	raw, err := callDeskOperatorRAG(env, http.MethodDelete, "/api/rag/sources/"+url.PathEscape(key), nil, 15*time.Second)
 	if err != nil {
 		return err
@@ -116,18 +123,19 @@ func runRAGUnmount(env *ctxRunEnv, args []string) error {
 }
 
 func runRAGReindex(env *ctxRunEnv, args []string) error {
-	fs := flag.NewFlagSet("rag reindex", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	source := fs.String("source", "", "")
-	force := fs.Bool("force", false, "")
-	if err := fs.Parse(normalizeRAGFlags(args)); err != nil || fs.NArg() > 0 {
+	var cli struct {
+		Source string   `name:"source"`
+		Force  bool     `name:"force"`
+		Extra  []string `arg:"" optional:""`
+	}
+	if err := parseRAGKong("rag reindex", &cli, args, map[string]bool{"source": true}, map[string]bool{"force": true}); err != nil || len(cli.Extra) > 0 {
 		return errors.New("использование: vrn rag reindex [-source KEY] [-force]")
 	}
 	payload := map[string]any{}
-	if s := strings.TrimSpace(*source); s != "" {
+	if s := strings.TrimSpace(cli.Source); s != "" {
 		payload["source_key"] = s
 	}
-	if *force {
+	if cli.Force {
 		payload["force"] = true
 	}
 	raw, err := callDeskOperatorRAG(env, http.MethodPost, "/api/rag/reindex", payload, 5*time.Minute)
@@ -173,17 +181,18 @@ type ragStatusResponseView struct {
 }
 
 func runRAGStatus(env *ctxRunEnv, args []string) error {
-	fs := flag.NewFlagSet("rag status", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	asJSON := fs.Bool("json", false, "")
-	if err := fs.Parse(normalizeRAGFlags(args)); err != nil || fs.NArg() > 0 {
+	var cli struct {
+		JSON  bool     `name:"json"`
+		Extra []string `arg:"" optional:""`
+	}
+	if err := parseRAGKong("rag status", &cli, args, nil, map[string]bool{"json": true}); err != nil || len(cli.Extra) > 0 {
 		return errors.New("использование: vrn rag status [-json]")
 	}
 	raw, err := callDeskOperatorRAG(env, http.MethodGet, "/api/rag/sources", nil, 15*time.Second)
 	if err != nil {
 		return err
 	}
-	if *asJSON {
+	if cli.JSON {
 		return writePrettyJSON(env.out, raw)
 	}
 	var st ragStatusResponseView
@@ -252,15 +261,16 @@ func runRAGModel(env *ctxRunEnv, args []string) error {
 	if sub != "pull" {
 		return fmt.Errorf("неизвестная подкоманда vrn rag model %q (доступно: pull)", sub)
 	}
-	fs := flag.NewFlagSet("rag model pull", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	asJSON := fs.Bool("json", false, "")
-	if err := fs.Parse(normalizeRAGFlags(args[1:])); err != nil || fs.NArg() > 1 {
+	var cli struct {
+		JSON bool     `name:"json"`
+		Args []string `arg:"" optional:""`
+	}
+	if err := parseRAGKong("rag model pull", &cli, args[1:], nil, map[string]bool{"json": true}); err != nil || len(cli.Args) > 1 {
 		return errors.New("использование: vrn rag model pull [embed|rerank] [-json]")
 	}
 	role := "embed"
-	if fs.NArg() == 1 {
-		role = strings.ToLower(strings.TrimSpace(fs.Arg(0)))
+	if len(cli.Args) == 1 {
+		role = strings.ToLower(strings.TrimSpace(cli.Args[0]))
 	}
 	if role != "embed" && role != "rerank" {
 		return errors.New("укажите роль embed или rerank")
@@ -269,7 +279,7 @@ func runRAGModel(env *ctxRunEnv, args []string) error {
 	if err != nil {
 		return err
 	}
-	if *asJSON {
+	if cli.JSON {
 		return writePrettyJSON(env.out, raw)
 	}
 	var resp struct {
@@ -287,16 +297,72 @@ func runRAGModel(env *ctxRunEnv, args []string) error {
 	return err
 }
 
-func normalizeRAGFlags(args []string) []string {
-	out := make([]string, len(args))
-	for i, a := range args {
-		if strings.HasPrefix(a, "--") && len(a) > 2 {
-			out[i] = a[1:]
-		} else {
-			out[i] = a
-		}
+func parseRAGKong(name string, target any, args []string, valueFlags, boolFlags map[string]bool) error {
+	parser, err := kong.New(
+		target,
+		kong.Name(name),
+		kong.Writers(io.Discard, io.Discard),
+		kong.NoDefaultHelp(),
+		kong.WithHyphenPrefixedParameters(true),
+		kong.Exit(func(int) {}),
+	)
+	if err != nil {
+		return err
 	}
-	return out
+	norm, err := normalizeRAGFlags(args, valueFlags, boolFlags)
+	if err != nil {
+		return err
+	}
+	_, err = parser.Parse(norm)
+	return err
+}
+
+func normalizeRAGFlags(args []string, valueFlags, boolFlags map[string]bool) ([]string, error) {
+	out := make([]string, 0, len(args))
+	afterTerminator := false
+	expectValue := false
+	lastFlag := ""
+	for _, a := range args {
+		if afterTerminator {
+			out = append(out, a)
+			continue
+		}
+		if expectValue {
+			out = append(out, a)
+			expectValue = false
+			continue
+		}
+		if a == "--" {
+			afterTerminator = true
+			out = append(out, a)
+			continue
+		}
+		if strings.HasPrefix(a, "--") && len(a) > 2 {
+			name, hasEq := deskclient.SplitFlagName(a[2:])
+			out = append(out, a)
+			if !hasEq && valueFlags[name] {
+				expectValue, lastFlag = true, name
+			}
+			continue
+		}
+		if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && len(a) > 2 {
+			name, hasEq := deskclient.SplitFlagName(a[1:])
+			if valueFlags[name] || boolFlags[name] {
+				out = append(out, "--"+a[1:])
+				if !hasEq && valueFlags[name] {
+					expectValue, lastFlag = true, name
+				}
+				continue
+			}
+			out = append(out, "--"+a[1:])
+			continue
+		}
+		out = append(out, a)
+	}
+	if expectValue {
+		return nil, fmt.Errorf("flag needs an argument: -%s", lastFlag)
+	}
+	return out, nil
 }
 
 func callDeskOperatorRAG(env *ctxRunEnv, method, reqPath string, payload any, timeout time.Duration) ([]byte, error) {
@@ -323,10 +389,7 @@ func callDeskOperatorRAG(env *ctxRunEnv, method, reqPath string, payload any, ti
 	}
 	hc := &http.Client{Timeout: timeout, Transport: tr}
 
-	tokens := loadOperatorTokenCandidates(env.port, probeDataDirFromContext(ctx))
-	if envTok := strings.TrimSpace(os.Getenv("VRN_OPERATOR_TOKEN")); envTok != "" {
-		tokens = append([]string{envTok}, tokens...)
-	}
+	tokens := resolveLocalOperatorTokens(env, env.port, probeDataDirFromContext(ctx), nil)
 	if len(tokens) == 0 {
 		return nil, errors.New("токен оператора vrn-desk не найден (запустите vrn desk start)")
 	}
@@ -401,4 +464,56 @@ func writePrettyJSON(out io.Writer, raw []byte) error {
 	}
 	_, err := out.Write(raw)
 	return err
+}
+
+// cliRuntimeConfig holds CLI-level settings resolved via the unified runtimeconfig layer
+// and bootstrap CLI lookup without ad-hoc os.Getenv calls across command handlers.
+type cliRuntimeConfig struct {
+	DeskBin          string
+	DataDir          string
+	OperatorToken    string
+	PluginsDir       string
+	PluginsCustomDir string
+}
+
+func resolveCLIRuntimeConfig(lookup func(string) (string, bool)) cliRuntimeConfig {
+	if lookup == nil {
+		lookup = lookupFromEnviron(nil)
+	}
+	get := func(key string) string {
+		v, _ := lookup(key)
+		return strings.TrimSpace(v)
+	}
+	cfg := cliRuntimeConfig{
+		DeskBin:       get("VRN_DESK_BIN"),
+		DataDir:       get("VRN_DATA_DIR"),
+		OperatorToken: get("VRN_OPERATOR_TOKEN"),
+	}
+	if snap, err := runtimeconfig.LoadSnapshot(runtimeconfig.LoadOptions{LookupEnv: lookup}); err == nil {
+		cfg.PluginsDir = strings.TrimSpace(snap.Config.Plugins.Dir)
+		if customDir := strings.TrimSpace(snap.Config.Plugins.CustomDir); customDir != "" && runtimeconfig.BoolValue(snap.Config.Plugins.AllowCustom, true) {
+			cfg.PluginsCustomDir = customDir
+		}
+	}
+	return cfg
+}
+
+func resolveLocalOperatorTokens(env *ctxRunEnv, port int, dataDir string, lookup func(string) (string, bool)) []string {
+	cfg := resolveCLIRuntimeConfig(lookup)
+	var tokens []string
+	add := func(raw string) {
+		if tok := strings.TrimSpace(raw); tok != "" && !slices.Contains(tokens, tok) {
+			tokens = append(tokens, tok)
+		}
+	}
+	// Strict priority: CLI (--token / target token) > env (VRN_OPERATOR_TOKEN) > dataDir/default operator.token files.
+	if env != nil {
+		add(env.rawToken)
+		add(env.target.Token)
+	}
+	add(cfg.OperatorToken)
+	for _, tok := range loadOperatorTokenCandidates(port, dataDir) {
+		add(tok)
+	}
+	return tokens
 }

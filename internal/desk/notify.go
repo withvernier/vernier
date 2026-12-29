@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"os/exec"
 	"runtime"
@@ -60,14 +60,28 @@ type Notifier interface {
 	Notify(event NotifyEvent)
 }
 
+// NotifyConfig controls OS desktop notification delivery.
+type NotifyConfig struct {
+	Enabled bool
+}
+
+// NotifyConfigFromLookup resolves NotifyConfig from an environment lookup function.
+func NotifyConfigFromLookup(lookup func(string) (string, bool)) NotifyConfig {
+	if lookup == nil {
+		lookup = os.LookupEnv
+	}
+	raw, _ := lookup("VRN_NOTIFY")
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "yes", "on":
+		return NotifyConfig{Enabled: true}
+	default:
+		return NotifyConfig{}
+	}
+}
+
 // NotifyEnabledFromEnv reports whether VRN_NOTIFY enables OS desktop notifications.
 func NotifyEnabledFromEnv() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("VRN_NOTIFY"))) {
-	case "1", "true", "yes", "on":
-		return true
-	default:
-		return false
-	}
+	return NotifyConfigFromLookup(nil).Enabled
 }
 
 type notifyRunner func(ctx context.Context, goos, title, body string) error
@@ -91,7 +105,7 @@ func NewOSNotifier() *OSNotifier {
 		goos:    runtime.GOOS,
 		timeout: defaultNotifyTimeout,
 		runner:  runOSNotify,
-		logf:    log.Printf,
+		logf:    func(format string, args ...any) { slog.Warn(fmt.Sprintf(format, args...)) },
 		seen:    map[string]struct{}{},
 	}
 }

@@ -3,7 +3,8 @@ package branches
 import (
 	"encoding/json"
 	"flag"
-	"log"
+	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"os"
@@ -112,7 +113,7 @@ func (a *Service) RegisterRuntimePortInDir(dir string, port int) func() {
 		if len(rec.RepoHash) >= 16 {
 			filePath := filepath.Join(dir, rec.RepoHash[:16]+".json")
 			if err := WriteRuntimePortRecord(dir, filePath, rec); err != nil {
-				log.Printf("vrn-desk: runtime port registry write skipped: %v", err)
+				slog.Warn(fmt.Sprintf("vrn-desk: runtime port registry write skipped: %v", err))
 			} else {
 				published = filePath
 			}

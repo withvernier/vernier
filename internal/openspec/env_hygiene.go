@@ -23,6 +23,7 @@ const (
 
 	envHygieneRootRelPath = "internal"
 	envHygieneDynamicKey  = "<dynamic>"
+	envHygieneFuncRefKey  = "<ref>"
 )
 
 var envHygieneAllowedPrefixes = []string{
@@ -271,8 +272,8 @@ func RemediationForEnvHygiene(violations []EnvHygieneViolation) *Remediation {
 	return &Remediation{
 		Violation:       fmt.Sprintf("direct os env call found in domain package (%d violation(s), first: %s:%d %s)", len(violations), first.File, first.Line, first.Snippet),
 		RuleID:          RuleEnvHygiene,
-		AllowedBoundary: "per ADR-0065, direct os.Getenv/os.LookupEnv/os.Setenv calls are restricted to cmd/**, internal/runtimeconfig, internal/processenv, internal/agentcli, and internal/hook",
-		RemediationHint: "Inject typed configuration from internal/runtimeconfig (or options struct for eval/coordinator) and use internal/processenv for inter-process environment contracts instead of calling os.Getenv/LookupEnv/Setenv in domain packages.",
+		AllowedBoundary: "per ADR-0065, direct os.Getenv/os.LookupEnv/os.Setenv/os.Unsetenv/os.Environ calls or function values are restricted to cmd/**, internal/runtimeconfig, internal/processenv, internal/agentcli, and internal/hook",
+		RemediationHint: "Inject typed configuration from internal/runtimeconfig (or options struct for eval/coordinator) and use internal/processenv for inter-process environment contracts instead of calling or passing os.Getenv/LookupEnv/Setenv/Unsetenv/Environ in domain packages.",
 		NextCmd:         "go test -race ./internal/openspec/...",
 	}
 }
@@ -288,30 +289,112 @@ func scanGoSourceForEnvCalls(fset *token.FileSet, relPath string, src []byte) ([
 	}
 
 	slashPath := filepath.ToSlash(relPath)
+	callFuns := make(map[ast.Expr]struct{})
+	ignoredIdents := collectNonValueEnvIdents(file, dotImport)
 	var violations []EnvHygieneViolation
 	ast.Inspect(file, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok {
-			return true
+		switch node := n.(type) {
+		case *ast.CallExpr:
+			fnName, matched := matchForbiddenOSEnvCall(node.Fun, osAliases, dotImport)
+			if !matched {
+				return true
+			}
+			callFuns[node.Fun] = struct{}{}
+			pos := fset.Position(node.Pos())
+			envVar, argRepr := extractEnvVarArg(node.Args)
+			canonicalCall := "os." + fnName
+			violations = append(violations, EnvHygieneViolation{
+				File:    slashPath,
+				Line:    pos.Line,
+				Call:    canonicalCall,
+				EnvVar:  envVar,
+				Snippet: formatEnvCallSnippet(canonicalCall, argRepr, fnName == "Setenv"),
+				key:     buildEnvRatchetKey(canonicalCall, envVar),
+			})
+		case *ast.SelectorExpr:
+			if _, seen := callFuns[node]; seen {
+				return true
+			}
+			fnName, matched := matchForbiddenOSEnvCall(node, osAliases, false)
+			if !matched {
+				return true
+			}
+			pos := fset.Position(node.Pos())
+			canonicalCall := "os." + fnName
+			violations = append(violations, EnvHygieneViolation{
+				File:    slashPath,
+				Line:    pos.Line,
+				Call:    canonicalCall,
+				Snippet: canonicalCall,
+				key:     canonicalCall + ":" + envHygieneFuncRefKey,
+			})
+		case *ast.Ident:
+			if !dotImport || node.Obj != nil {
+				return true
+			}
+			if _, seen := callFuns[node]; seen {
+				return true
+			}
+			if _, ignored := ignoredIdents[node]; ignored || !isForbiddenOSEnvFunc(node.Name) {
+				return true
+			}
+			pos := fset.Position(node.Pos())
+			canonicalCall := "os." + node.Name
+			violations = append(violations, EnvHygieneViolation{
+				File:    slashPath,
+				Line:    pos.Line,
+				Call:    canonicalCall,
+				Snippet: canonicalCall,
+				key:     canonicalCall + ":" + envHygieneFuncRefKey,
+			})
 		}
-		fnName, matched := matchForbiddenOSEnvCall(call.Fun, osAliases, dotImport)
-		if !matched {
-			return true
-		}
-		pos := fset.Position(call.Pos())
-		envVar, argRepr := extractEnvVarArg(call.Args)
-		canonicalCall := "os." + fnName
-		violations = append(violations, EnvHygieneViolation{
-			File:    slashPath,
-			Line:    pos.Line,
-			Call:    canonicalCall,
-			EnvVar:  envVar,
-			Snippet: formatEnvCallSnippet(canonicalCall, argRepr, fnName == "Setenv"),
-			key:     buildEnvRatchetKey(canonicalCall, envVar),
-		})
 		return true
 	})
 	return violations, nil
+}
+
+func collectNonValueEnvIdents(file *ast.File, dotImport bool) map[*ast.Ident]struct{} {
+	if !dotImport {
+		return nil
+	}
+	ignored := make(map[*ast.Ident]struct{})
+	mark := func(id *ast.Ident) {
+		if id != nil {
+			ignored[id] = struct{}{}
+		}
+	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.SelectorExpr:
+			mark(node.Sel)
+		case *ast.Field:
+			for _, name := range node.Names {
+				mark(name)
+			}
+		case *ast.KeyValueExpr:
+			if id, ok := node.Key.(*ast.Ident); ok {
+				mark(id)
+			}
+		case *ast.FuncDecl:
+			mark(node.Name)
+		case *ast.TypeSpec:
+			mark(node.Name)
+		case *ast.ValueSpec:
+			for _, name := range node.Names {
+				mark(name)
+			}
+		case *ast.AssignStmt:
+			if node.Tok == token.DEFINE {
+				for _, lhs := range node.Lhs {
+					if id, ok := lhs.(*ast.Ident); ok {
+						mark(id)
+					}
+				}
+			}
+		}
+		return true
+	})
+	return ignored
 }
 
 func collectOSImportAliases(imports []*ast.ImportSpec) (aliases map[string]struct{}, dotImport bool) {
@@ -368,7 +451,7 @@ func matchForbiddenOSEnvCall(fun ast.Expr, osAliases map[string]struct{}, dotImp
 
 func isForbiddenOSEnvFunc(name string) bool {
 	switch name {
-	case "Getenv", "LookupEnv", "Setenv":
+	case "Getenv", "LookupEnv", "Setenv", "Unsetenv", "Environ":
 		return true
 	default:
 		return false

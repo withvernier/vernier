@@ -17,7 +17,7 @@ import (
 
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/text"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 type Bundle struct {
@@ -108,6 +108,7 @@ func (b *Bundle) UnmarshalJSON(data []byte) error {
 	}
 	return nil
 }
+
 type ADR struct {
 	ID           string   `json:"id" yaml:"-"`
 	Title        string   `json:"title" yaml:"-"`

@@ -6,10 +6,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"log"
+	"fmt"
+	"log/slog"
 	"net/http"
-	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,6 +20,7 @@ import (
 
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
+	"vernier/internal/runtimeconfig"
 )
 
 const (
@@ -60,9 +62,12 @@ type GitUserProfile struct {
 // IdentityStore manages DB-backed actors, Git identities, project memberships,
 // user sessions, scoped API tokens, and append-only security audit records.
 type IdentityStore struct {
-	db        *pgxpool.Pool
-	projectID func() string
-	now       func() time.Time
+	db                    *pgxpool.Pool
+	projectID             func() string
+	now                   func() time.Time
+	cfgMu                 sync.RWMutex
+	adminLogins           []string
+	adminLoginsConfigured bool
 }
 
 // NewIdentityStore constructs a PostgreSQL-backed IdentityStore over db.
@@ -75,6 +80,34 @@ func NewIdentityStore(db *pgxpool.Pool, projectID func() string) *IdentityStore 
 		projectID: projectID,
 		now:       func() time.Time { return time.Now().UTC() },
 	}
+}
+
+// NewIdentityStoreWithConfig constructs a PostgreSQL-backed IdentityStore over db
+// with preloaded runtimeconfig.Auth settings (including bootstrap admin logins).
+func NewIdentityStoreWithConfig(db *pgxpool.Pool, projectID func() string, authCfg runtimeconfig.Auth) *IdentityStore {
+	store := NewIdentityStore(db, projectID)
+	if store != nil {
+		store.SetAdminLogins(authCfg.AdminLogins)
+	}
+	return store
+}
+
+// SetAdminLogins sets the explicit bootstrap admin logins for this IdentityStore,
+// overriding runtimeconfig fallback.
+func (s *IdentityStore) SetAdminLogins(logins []string) {
+	if s == nil {
+		return
+	}
+	cleaned := make([]string, 0, len(logins))
+	for _, item := range logins {
+		if trimmed := strings.TrimSpace(item); trimmed != "" {
+			cleaned = append(cleaned, trimmed)
+		}
+	}
+	s.cfgMu.Lock()
+	s.adminLogins = cleaned
+	s.adminLoginsConfigured = true
+	s.cfgMu.Unlock()
 }
 
 func (s *IdentityStore) currentTime() time.Time {
@@ -148,7 +181,7 @@ func (s *IdentityStore) ResolveSession(ctx context.Context, rawToken string) (de
 		return deskkit.Principal{}, false, err
 	}
 	if err := q.IdentityTouchUserSession(ctx, row.TokenHash); err != nil {
-		log.Printf("auth: failed to touch user session: %v", err)
+		slog.Warn(fmt.Sprintf("auth: failed to touch user session: %v", err))
 	}
 	role := s.resolveActorProjectRole(ctx, q, row.ActorID)
 	return deskkit.Principal{
@@ -292,13 +325,26 @@ func (s *IdentityStore) UpsertActorFromGitIdentity(
 	return actor, gitRow, outRole, nil
 }
 
-func isBootstrapAdminLogin(login string) bool {
+func (s *IdentityStore) effectiveAdminLogins() []string {
+	if s != nil {
+		s.cfgMu.RLock()
+		configured := s.adminLoginsConfigured
+		logins := s.adminLogins
+		s.cfgMu.RUnlock()
+		if configured {
+			return logins
+		}
+	}
+	return loadAuthRuntimeConfig().AdminLogins
+}
+
+func (s *IdentityStore) isBootstrapAdminLogin(login string) bool {
 	target := strings.ToLower(strings.TrimSpace(login))
 	if target == "" {
 		return false
 	}
-	for _, item := range ParseCSVList(os.Getenv("VRN_ADMIN_LOGINS")) {
-		if strings.EqualFold(item, target) {
+	for _, item := range s.effectiveAdminLogins() {
+		if strings.EqualFold(strings.TrimSpace(item), target) {
 			return true
 		}
 	}
@@ -307,7 +353,7 @@ func isBootstrapAdminLogin(login string) bool {
 
 func (s *IdentityStore) ensureProjectMembershipTx(ctx context.Context, q *dbgen.Queries, actorID, login, defaultRole string) (string, error) {
 	projID := s.currentProjectID()
-	isEnvAdmin := isBootstrapAdminLogin(login)
+	isEnvAdmin := s.isBootstrapAdminLogin(login)
 	existing, err := q.IdentityGetProjectMemberRole(ctx, dbgen.IdentityGetProjectMemberRoleParams{
 		ProjectID: projID,
 		ActorID:   actorID,
@@ -418,7 +464,7 @@ func (s *IdentityStore) LogAudit(ctx context.Context, actorID, action, targetTyp
 
 func (s *IdentityStore) logAuditBestEffort(ctx context.Context, actorID, action, targetType, targetID, outcome string, detail map[string]any) {
 	if err := s.LogAudit(ctx, actorID, action, targetType, targetID, outcome, detail); err != nil {
-		log.Printf("auth: security audit log failed (action=%s target=%s): %v", action, targetType, err)
+		slog.Warn(fmt.Sprintf("auth: security audit log failed (action=%s target=%s): %v", action, targetType, err))
 	}
 }
 
