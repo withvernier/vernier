@@ -227,7 +227,7 @@ func (b *ChatBridge) handleCommand(ctx context.Context, cmd pluginapi.IngressCom
 	switch cmd.Action {
 	case "start", "help":
 		mode, _ := b.facade.GetCoordinatorMode(ctx)
-		chatSetMD(ctx, fmt.Sprintf("**Команды Vernier:**\n• `/status` · `/pending` · `/task <текст>` · `/stop VRN-N` · `/close TASK-N`\n• `/watch [TASK-N]` · `/unwatch <TASK-N>` · `/pause` · `/resume`\n• `/wave` · `/merge [VRN-N|all]` · `/reload` · `/developer [subcmd]`\nРежим Координатора: %s · Удалённые решения: **%s**", mdCode(cmp.Or(strings.TrimSpace(mode), "неизвестно")), map[bool]string{true: "включены", false: "выключены"}[b.policy.AllowRemoteDecisions]), nil)
+		chatSetMD(ctx, fmt.Sprintf("**Команды Vernier:**\n• `/status` · `/pending` · `/show TASK-N` · `/task <текст>` · `/stop VRN-N` · `/close TASK-N`\n• `/watch [TASK-N]` · `/unwatch <TASK-N>` · `/pause` · `/resume`\n• `/wave` · `/merge [VRN-N|all]` · `/reload` · `/developer [subcmd]`\nРежим Координатора: %s · Удалённые решения: **%s**", mdCode(cmp.Or(strings.TrimSpace(mode), "неизвестно")), map[bool]string{true: "включены", false: "выключены"}[b.policy.AllowRemoteDecisions]), nil)
 	case "status":
 		return chatCaptureReply(ctx, pluginapi.ChatFormatMarkdown, "Смена активна, блокировок нет.", func() (string, error) {
 			s, err := b.facade.GetShiftStatus(ctx)
@@ -261,6 +261,8 @@ func (b *ChatBridge) handleCommand(ctx context.Context, cmd pluginapi.IngressCom
 		return b.routeDeveloperEvent(ctx, cmd, cmd.Action == chatCmdDeveloperAction)
 	case chatCmdClose, chatCmdCloseAction:
 		return b.handleClose(ctx, cmd, cmd.Action == chatCmdCloseAction)
+	case chatCmdShow:
+		return b.handleShow(ctx, cmd)
 	case chatCmdAwaitReturn:
 		if cmd.ReviewID <= 0 || cmd.Rev <= 0 {
 			return errors.New("chat bridge: await_return_reason requires review_id and rev")

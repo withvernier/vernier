@@ -113,6 +113,7 @@ type (
 		StartProjectReload(ctx context.Context, onFailure func(ChatReloadNotification)) (ChatReloadResult, error)
 		ConsumeReloadNotification(ctx context.Context) (*ChatReloadNotification, error)
 		RunDeveloperCommand(ctx context.Context, action, target string, redaction pluginapi.NotifyRedactionMode) (ChatSemanticMessage, error)
+		GetTaskDetails(ctx context.Context, taskKey string, redaction pluginapi.NotifyRedactionMode) (ChatSemanticMessage, error)
 		ChatStateStore(projectID, pluginID string) (ChatBridgeStateStore, error)
 	}
 
