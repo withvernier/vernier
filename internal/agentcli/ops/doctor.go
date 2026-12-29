@@ -43,16 +43,10 @@ type doctorResults struct {
 }
 
 func withDoctorTimeout(parent context.Context, d time.Duration) (context.Context, context.CancelFunc) {
-	if parent == nil {
-		parent = context.Background()
-	}
 	return context.WithTimeout(parent, d)
 }
 
 func Doctor(ctx context.Context, checkDesk func(context.Context) (object, bool), opts DoctorOptions) object {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	workDir := opts.WorkDir
 	if workDir == "" {
 		workDir = "."
@@ -153,7 +147,7 @@ func runDoctorChecks(
 			res.bfRep = analyzeBrownfieldWithCatalog(c, repoRoot, inGit, catalog, loadErr)
 		}
 	})
-	run(func() {
+	run(func() { //nolint:contextcheck // CheckHooks takes no context
 		res.hooksCheck, res.hooksOK = CheckHooks(repoRoot)
 		res.codexRulesCheck, res.codexRulesOK = CheckCodexRulesAndSkills(homeDir)
 		res.configCheck, res.configOK = CheckConfigEnv(opts.ConfigPath, opts.Environ)

@@ -96,7 +96,7 @@ func resolveVerifiedTraceCheckout(ctx context.Context, path string) (string, err
 	if err != nil || !validTraceCheckoutPath(dir) {
 		return "", errors.New("could not resolve checkout path")
 	}
-	projectRoot, ok := projectid.Resolve(dir)
+	projectRoot, ok := projectid.Resolve(dir) //nolint:contextcheck // projectid.Resolve takes no context
 	if !ok {
 		return "", errors.New("checkout is outside a Git repository")
 	}

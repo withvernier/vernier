@@ -116,7 +116,7 @@ func runPluginInstall(env *ctxRunEnv, args []string) error {
 	if err != nil || (requestedID != "" && !isSafePluginID(requestedID)) {
 		return cmp.Or(err, fmt.Errorf("invalid plugin --id %q", requestedID))
 	}
-	res, err := installPluginFromSource(env.ctx, source, isURL, expectedSHA, requestedID, cli.Force)
+	res, err := installPluginFromSource(cmp.Or(env.ctx, context.Background()), source, isURL, expectedSHA, requestedID, cli.Force)
 	if err != nil {
 		return err
 	}
@@ -148,7 +148,6 @@ func validatePluginInstallSource(source string) (bool, error) {
 }
 
 func installPluginFromSource(ctx context.Context, source string, isURL bool, expectedSHA, requestedID string, force bool) (pluginInstallResult, error) {
-	ctx = cmp.Or(ctx, context.Background())
 	userDir, err := defaultUserPluginsDir()
 	if err != nil || os.MkdirAll(userDir, 0o700) != nil {
 		return pluginInstallResult{}, cmp.Or(err, errors.New("cannot create ~/.vernier/plugins"))

@@ -51,7 +51,7 @@ func collectTraceImportViaPlugin(ctx context.Context, checkout, home, source str
 	if err != nil {
 		return nil, fmt.Errorf("Could not start trace-import plugin: %w", err)
 	}
-	rpcClient := plugins.NewProcessClient(proc, plugins.ClientOptions{
+	rpcClient := plugins.NewProcessClient(proc, plugins.ClientOptions{ //nolint:contextcheck // plugins.NewProcessClient takes no context
 		MaxFrameBytes: traceImportMaxFrameBytes,
 	})
 	defer func() { _ = rpcClient.Close() }()
@@ -74,7 +74,7 @@ func collectTraceImportViaPlugin(ctx context.Context, checkout, home, source str
 		return nil, errors.New("Trace import plugin failed to collect local traces.")
 	}
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
 	_, _ = rpcClient.Shutdown(shutdownCtx)
 	return resp.Sources, nil

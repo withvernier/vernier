@@ -68,12 +68,12 @@ func resolvePreToolBinding(
 	if pre.stateErr == nil && pre.runErr == nil && pre.bound != nil {
 		return preToolRunResolution{client: c, bound: pre.bound, state: pre.state, taintByRun: pre.taintByRun}
 	}
-	canReResolve := canReResolveHookClient(c)
+	canReResolve := canReResolveHookClient(c) //nolint:contextcheck // canReResolveHookClient takes no context
 	if !canReResolve && (pre.stateErr != nil || taskFlag != "" || runFlag > 0) {
 		return preToolRunResolution{client: c, bound: pre.bound, state: pre.state, taintByRun: pre.taintByRun, stateErr: pre.stateErr, runErr: pre.runErr}
 	}
 	workResolveDir := nearestExistingDir(workDir)
-	workRoot, workInGit := canonicalGitRoot(workResolveDir)
+	workRoot, workInGit := canonicalGitRoot(workResolveDir) //nolint:contextcheck // canonicalGitRoot takes no context
 	resolvedFiles := workflow.ResolveHookEventFilePaths(workDir, ev.FilePaths)
 	cdDirs, hasCd := workflow.ExtractHookCdDirs(workDir, ev.Command)
 	candidates := workflow.CollectHookHintDirs(workDir, resolvedFiles, cdDirs)
@@ -122,7 +122,7 @@ func preToolCheckWithInitial(ctx context.Context, c deskclient.Client, workDir, 
 	remote := c.ConfigErr == nil && c.IsRemote()
 	bound, s, taintByRun, resolvedFromHint, stateErr, runErr := resolved.bound, resolved.state, resolved.taintByRun, resolved.resolvedFromHint, resolved.stateErr, resolved.runErr
 	if stateErr != nil {
-		if !errors.Is(stateErr, deskclient.ErrProjectIsolationMismatch) && isStrictlyReadOnlyPreToolEvent(ev, workDir) {
+		if !errors.Is(stateErr, deskclient.ErrProjectIsolationMismatch) && isStrictlyReadOnlyPreToolEvent(ev, workDir) { //nolint:contextcheck // EvaluatePreToolPolicy takes no context
 			return hook.LifecycleResult{Allowed: true}, nil
 		}
 		if taskFlag != "" || runFlag > 0 || IsBoundProjectWorktree(workDir) || resolved.failClosed {
@@ -131,7 +131,7 @@ func preToolCheckWithInitial(ctx context.Context, c deskclient.Client, workDir, 
 				Reason:  fmt.Sprintf("fail-closed: не удалось проверить политику и taint активного запуска: %v", stateErr),
 			}, nil
 		}
-		if res, denied := evalUnboundShellPolicy(ev, workDir); denied {
+		if res, denied := evalUnboundShellPolicy(ev, workDir); denied { //nolint:contextcheck // EvaluatePreToolPolicy takes no context
 			return res, nil
 		}
 		return hook.LifecycleResult{Allowed: true}, nil
@@ -140,7 +140,7 @@ func preToolCheckWithInitial(ctx context.Context, c deskclient.Client, workDir, 
 		if taskFlag != "" || runFlag > 0 {
 			return hook.LifecycleResult{Allowed: false, Reason: runErr.Error()}, nil
 		}
-		if res, denied := evalUnboundShellPolicy(ev, workDir); denied {
+		if res, denied := evalUnboundShellPolicy(ev, workDir); denied { //nolint:contextcheck // EvaluatePreToolPolicy takes no context
 			return res, nil
 		}
 		unboundDir := workDir
@@ -163,7 +163,7 @@ func preToolCheckWithInitial(ctx context.Context, c deskclient.Client, workDir, 
 
 	if hasCmd {
 		polDir, boundRoot := resolveBoundShellDirs(workDir, bound.Root)
-		dec := hook.EvaluatePreToolPolicy(hook.PolicyInput{
+		dec := hook.EvaluatePreToolPolicy(hook.PolicyInput{ //nolint:contextcheck // EvaluatePreToolPolicy takes no context
 			Phase:        phase,
 			Command:      ev.Command,
 			WorkDir:      polDir,
@@ -174,7 +174,7 @@ func preToolCheckWithInitial(ctx context.Context, c deskclient.Client, workDir, 
 		if !dec.Allowed {
 			return hook.LifecycleResult{Allowed: false, Reason: dec.Reason}, nil
 		}
-		if taintState.IsActiveTaint() && !workflow.IsShellCommandReadOnlyForTaint(ev.Command, polDir) {
+		if taintState.IsActiveTaint() && !workflow.IsShellCommandReadOnlyForTaint(ev.Command, polDir) { //nolint:contextcheck // EvaluatePreToolPolicy takes no context
 			tDec := security.Evaluate(taintState, security.ActionWrite)
 			return hook.LifecycleResult{Allowed: false, Reason: tDec.Reason}, nil
 		}

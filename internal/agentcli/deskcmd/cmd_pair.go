@@ -40,7 +40,7 @@ func RunOperatorPair(ctx context.Context, port int, args []string, out io.Writer
 		}
 		return err
 	}
-	c := deskclient.LocalWithActor(port, "operator")
+	c := deskclient.LocalWithActor(port, "operator") //nolint:contextcheck // deskclient.LocalWithActor takes no context
 	defer c.Close()
 	return RunOperatorPairWithClient(c, ctx, args, out)
 }
@@ -478,7 +478,7 @@ func PairFinishCmd(c deskclient.Client, ctx context.Context, tok string, args []
 	}
 	if useLocalCheckout {
 		if _, statErr := os.Stat(filepath.Join(targetDir, "openspec", "architecture.yaml")); statErr == nil {
-			if reflOut, reflErr := codecheck.RunArchCheck(codecheck.ArchCheckOptions{Reflexion: true, Dir: targetDir}); reflErr == nil {
+			if reflOut, reflErr := codecheck.RunArchCheck(codecheck.ArchCheckOptions{Reflexion: true, Dir: targetDir}); reflErr == nil { //nolint:contextcheck // codecheck.RunArchCheck takes no context
 				if okVal, ok := reflOut["ok"].(bool); ok {
 					payload["reflexion_ok"] = okVal
 				}
