@@ -43,6 +43,7 @@ func runRAGCommandEnv(env *ctxRunEnv, args []string) error {
   vrn rag reindex [-source KEY] [-force]
   vrn rag status [-json]
   vrn rag model pull [embed|rerank] [-json]
+  vrn rag ingest-plugin <plugin-id> [--prefix PREFIX] [--max-items N] [--title TITLE] [--json]
 
 Операторское управление локальной базой знаний RAG на сервере vrn-desk.`)
 		return err
@@ -60,8 +61,10 @@ func runRAGCommandEnv(env *ctxRunEnv, args []string) error {
 		return runRAGStatus(env, tail)
 	case "model":
 		return runRAGModel(env, tail)
+	case "ingest-plugin":
+		return runRAGIngestPlugin(env, tail)
 	default:
-		return fmt.Errorf("неизвестная подкоманда vrn rag %q (доступны: mount, unmount, reindex, status, model)", sub)
+		return fmt.Errorf("неизвестная подкоманда vrn rag %q (доступны: mount, unmount, reindex, status, model, ingest-plugin)", sub)
 	}
 }
 
