@@ -1,9 +1,7 @@
 package telegram
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"html"
 	"net/http"
@@ -12,23 +10,19 @@ import (
 	"strings"
 	"time"
 	"unicode"
-
-	"vernier/pkg/pluginapi"
 )
 
 const (
-	MethodTelegramChatAction  = "telegram/chat_action"
-	MethodTelegramAckCallback = "telegram/ack_callback"
-	ChatActionTyping          = "typing"
-	ParseModeHTML             = "HTML"
-	CardCallbackPrefix        = "c:"
+	ChatActionTyping   = "typing"
+	ParseModeHTML      = "HTML"
+	CardCallbackPrefix = "c:"
 
 	maxReplyTotalRunes   = 10 * maxMessageRunes
 	setMyCommandsTimeout = 3 * time.Second
 )
 
 type (
-	// TelegramAckCallbackParams carries parameters for telegram/ack_callback.
+	// TelegramAckCallbackParams carries parameters for finalizing a deferred callback query.
 	TelegramAckCallbackParams struct {
 		CallbackQueryID string `json:"callback_query_id"`
 		MessageID       int64  `json:"message_id,omitempty"`
@@ -39,22 +33,10 @@ type (
 		ReviewID        string `json:"review_id,omitempty"`
 		Rev             int64  `json:"rev,omitempty"`
 	}
-	// TelegramAckCallbackResult reports completion of telegram/ack_callback.
-	TelegramAckCallbackResult struct {
-		OK bool `json:"ok"`
-	}
 	// BotCommand represents a Telegram Bot API slash command menu item.
 	BotCommand struct {
 		Command     string `json:"command"`
 		Description string `json:"description"`
-	}
-	// TelegramChatActionParams configures the telegram/chat_action JSON-RPC method.
-	TelegramChatActionParams struct {
-		Action string `json:"action"`
-	}
-	// TelegramChatActionResult reports completion of telegram/chat_action.
-	TelegramChatActionResult struct {
-		OK bool `json:"ok"`
 	}
 )
 
@@ -415,26 +397,6 @@ func isReturnReasonPrompt(text string) bool {
 	lower := strings.ToLower(text)
 	return strings.Contains(lower, "возврат") || strings.Contains(lower, "причин") || strings.Contains(lower, "return reason") || strings.Contains(lower, "reason for return")
 }
-func (p *Plugin) handleTelegramChatAction(ctx context.Context, raw json.RawMessage) (any, error) {
-	params := TelegramChatActionParams{Action: ChatActionTyping}
-	if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && string(trimmed) != "null" {
-		if err := decodeStrictRPC(raw, &params); err != nil {
-			return nil, pluginapi.NewRPCError(pluginapi.ErrCodeInvalidParams, "invalid telegram/chat_action params")
-		}
-	}
-	action, ok := normalizeChatAction(params.Action)
-	if !ok {
-		return nil, pluginapi.NewRPCError(pluginapi.ErrCodeInvalidParams, "unsupported chat action")
-	}
-	cfg, bot, _, err := p.requireState()
-	if err != nil {
-		return nil, err
-	}
-	if err := bot.SendChatAction(ctx, cfg.ChatID, action); err != nil {
-		return nil, pluginapi.NewRPCError(pluginapi.ErrCodeUnavailable, err.Error())
-	}
-	return TelegramChatActionResult{OK: true}, nil
-}
 func extractActionCardID(ev NotifyEvent) (string, bool) {
 	rid := strings.TrimSpace(ev.ReviewID)
 	if id, ok := strings.CutPrefix(rid, "card:"); ok {
@@ -576,16 +538,4 @@ func (r *InboundRouter) AckCallback(ctx context.Context, p TelegramAckCallbackPa
 			_ = r.bot.AnswerCallbackQuery(ctx, cbID, ack)
 		}
 	}
-}
-func (p *Plugin) handleTelegramAckCallback(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params TelegramAckCallbackParams
-	if err := decodeStrictRPC(raw, &params); err != nil || strings.TrimSpace(params.CallbackQueryID) == "" {
-		return nil, pluginapi.NewRPCError(pluginapi.ErrCodeInvalidParams, "invalid telegram/ack_callback params")
-	}
-	_, _, router, err := p.requireState()
-	if err != nil {
-		return nil, err
-	}
-	router.AckCallback(ctx, params)
-	return TelegramAckCallbackResult{OK: true}, nil
 }

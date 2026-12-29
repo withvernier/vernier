@@ -43,8 +43,8 @@ func (f *fakeQuestionOptionsDB) QueryRow(_ context.Context, query string, _ ...a
 	}}
 }
 
-func newTestQuestionBridge(db *fakeQuestionOptionsDB) *TelegramDeskBridge {
-	return NewTelegramDeskBridge(TelegramDeskDeps{
+func newTestQuestionBridge(db *fakeQuestionOptionsDB) *ChatDeskBridge {
+	return NewChatDeskBridge(ChatDeskDeps{
 		Queries: func() (*dbgen.Queries, error) { return dbgen.New(db), nil },
 	})
 }

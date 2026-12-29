@@ -76,10 +76,9 @@ func TestTelegramReloadStrictActiveProjectNoFallbackAndPolicyParsing(t *testing.
 	}
 	a.repos[otherRepo.Key] = otherRepo
 
-	rawActs := newAppTelegramActions(a)
-	mrActs, ok := rawActs.(plugindesk.TelegramMergeReloadActions)
-	if !ok {
-		t.Fatalf("newAppTelegramActions does not implement plugindesk.TelegramMergeReloadActions")
+	mrActs := newAppChatSurfaceFacade(a)
+	if mrActs == nil {
+		t.Fatal("newAppChatSurfaceFacade returned nil")
 	}
 
 	// 1. Active project has neither macos/sync-app.sh nor policy.yaml reload_command -> MUST report Configured=false (NEVER fall back to otherDir!).
@@ -133,7 +132,7 @@ func TestTelegramReloadStrictActiveProjectNoFallbackAndPolicyParsing(t *testing.
 
 func assertReloadEnvForTest(t *testing.T) {
 	t.Helper()
-	env := buildTelegramReloadEnv([]string{"HOME=/Users/tester", "PATH=/custom/bin"}, 12345)
+	env := buildChatReloadEnv([]string{"HOME=/Users/tester", "PATH=/custom/bin"}, 12345)
 	envMap := map[string]string{}
 	for _, kv := range env {
 		if k, v, ok := strings.Cut(kv, "="); ok {
@@ -165,19 +164,22 @@ func TestTelegramReloadSingleFlightEnvMarkerAndFailureTail(t *testing.T) {
 
 	dataDir := filepath.Join(t.TempDir(), "data")
 	a := openSharedProjectApp(t, dataDir, repoDir, "main")
-	mrActs := newAppTelegramActions(a).(plugindesk.TelegramMergeReloadActions)
+	mrActs := newAppChatSurfaceFacade(a)
+	if mrActs == nil {
+		t.Fatal("newAppChatSurfaceFacade returned nil")
+	}
 	assertReloadEnvForTest(t)
 
 	// Hook reload starter to test single-flight lock + async build failure tail notification.
 	releaseCh := make(chan struct{})
 	releaseOnce := sync.OnceFunc(func() { close(releaseCh) })
-	failCh := make(chan plugindesk.TelegramReloadNotification, 1)
+	failCh := make(chan plugindesk.ChatReloadNotification, 1)
 	var capturedRepo string
 	var capturedSpec projectReloadSpec
 	var capturedEnv []string
-	defaultTelegramReloadManager.mu.Lock()
-	prevStarter := defaultTelegramReloadManager.starter
-	defaultTelegramReloadManager.starter = func(rp string, spec projectReloadSpec, e []string, out io.Writer) (func() error, error) {
+	chatReloadStarterMu.Lock()
+	prevStarter := chatReloadStarter
+	chatReloadStarter = func(rp string, spec projectReloadSpec, e []string, out io.Writer) (func() error, error) {
 		capturedRepo, capturedSpec, capturedEnv = rp, spec, e
 		return func() error {
 			<-releaseCh
@@ -185,16 +187,15 @@ func TestTelegramReloadSingleFlightEnvMarkerAndFailureTail(t *testing.T) {
 			return errors.New("exit status 1")
 		}, nil
 	}
-	defaultTelegramReloadManager.mu.Unlock()
+	chatReloadStarterMu.Unlock()
 	t.Cleanup(func() {
 		releaseOnce()
-		defaultTelegramReloadManager.wg.Wait()
-		defaultTelegramReloadManager.mu.Lock()
-		defaultTelegramReloadManager.starter = prevStarter
-		defaultTelegramReloadManager.mu.Unlock()
+		chatReloadStarterMu.Lock()
+		chatReloadStarter = prevStarter
+		chatReloadStarterMu.Unlock()
 	})
 
-	res, err := mrActs.StartProjectReload(ctx, func(n plugindesk.TelegramReloadNotification) {
+	res, err := mrActs.StartProjectReload(ctx, func(n plugindesk.ChatReloadNotification) {
 		failCh <- n
 	})
 	if err != nil {
@@ -233,19 +234,25 @@ func TestTelegramReloadSingleFlightEnvMarkerAndFailureTail(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for reload failure notification")
 	}
-	defaultTelegramReloadManager.wg.Wait()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if st, err := mrActs.InspectReloadTarget(ctx); err == nil && !st.InProgress {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if st, err := mrActs.InspectReloadTarget(ctx); err != nil || st.InProgress {
 		t.Fatalf("expected InProgress=false after reload exit, got (%+v, %v)", st, err)
 	}
 
 	// Simulate post-restart marker from previous PID -> ConsumeReloadNotification returns Success=true and deletes marker.
-	markerPath := filepath.Join(a.authRoot, telegramReloadMarkerFilename)
-	rawMarker, _ := json.Marshal(telegramReloadMarker{
+	markerPath := filepath.Join(a.authRoot, chatReloadMarkerFilename)
+	rawMarker, _ := json.Marshal(chatReloadMarker{
 		Project:  "vernier-dogfood",
 		RepoPath: canonicalPathForTest(t, repoDir),
 		Branch:   "main",
 		ShortSHA: "oldsha",
-		PID:      os.Getpid() + 99999,
+		PID:      int64(os.Getpid() + 99999),
 		Status:   "pending",
 	})
 	if err := os.WriteFile(markerPath, rawMarker, 0o600); err != nil {
@@ -349,7 +356,10 @@ func TestTelegramMergeActionsRealA4SingleAndBlockedAndReloadable(t *testing.T) {
 	runGitInDirForTest(t, repoDir, "commit", "-m", "add sync-app and policy")
 
 	a := openSharedProjectApp(t, filepath.Join(t.TempDir(), "data"), repoDir, "main")
-	mrActs := newAppTelegramActions(a).(plugindesk.TelegramMergeReloadActions)
+	mrActs := newAppChatSurfaceFacade(a)
+	if mrActs == nil {
+		t.Fatal("newAppChatSurfaceFacade returned nil")
+	}
 	featSHA := seedAcceptedMergeTaskForTest(t, a, repoDir, "Слить через Telegram A4", "feature.txt", "merged via telegram A4\n", "feat/tg-merge-demo")
 
 	// ListMerges must return the task as ready (canMerge=true) and Reloadable=true.

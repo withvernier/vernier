@@ -197,7 +197,7 @@ func open(ctx context.Context, root, path, branch string, project bool, opts Opt
 		_, _ = pluginsFor(a)
 	}
 	if project {
-		a.jira = plugindesk.NewJiraPluginPublisher(func() *plugindesk.Runtime { return currentPlugins(a) }, a.jira)
+		a.jira = plugindesk.NewCommentPluginPublisher(func() *plugindesk.Runtime { return currentPlugins(a) }, a.jira)
 	}
 	success = true
 	return a, nil

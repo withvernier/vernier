@@ -2,43 +2,24 @@ package telegram
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
 	"regexp"
 	"strconv"
 	"strings"
-
-	"vernier/pkg/pluginapi"
 )
 
 const (
-	MethodTelegramEditMessage = "telegram/edit_message"
-	WaveCallbackPrefix        = "w:"
-	WaveCommandName           = "wave"
-	WaveCallbackCommandName   = "wave_action"
+	WaveCallbackPrefix      = "w:"
+	WaveCommandName         = "wave"
+	WaveCallbackCommandName = "wave_action"
 )
 
 var (
 	waveParallelNumRe = regexp.MustCompile(`^[1-9][0-9]?$`)
 	waveBudgetNumRe   = regexp.MustCompile(`^(0|[1-9][0-9]{0,2})$`)
 )
-
-// TelegramEditMessageParams carries parameters for telegram/edit_message (EditMessageText).
-type TelegramEditMessageParams struct {
-	MessageID             int64                 `json:"message_id"`
-	Text                  string                `json:"text"`
-	ParseMode             string                `json:"parse_mode,omitempty"`
-	ReplyMarkup           *InlineKeyboardMarkup `json:"reply_markup,omitempty"`
-	DisableWebPagePreview bool                  `json:"disable_web_page_preview,omitempty"`
-}
-
-// TelegramEditMessageResult reports completion of telegram/edit_message.
-type TelegramEditMessageResult struct {
-	MessageID   int64 `json:"message_id"`
-	NotModified bool  `json:"not_modified,omitempty"`
-}
 
 // WaveControlState describes the current Coordinator wave settings rendered in /wave.
 type WaveControlState struct {
@@ -221,31 +202,4 @@ func (r *InboundRouter) routeWaveCallback(ctx context.Context, updateID int64, c
 		Action:          action,
 		Text:            value,
 	}, nil
-}
-
-func (p *Plugin) handleTelegramEditMessage(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params TelegramEditMessageParams
-	if err := decodeStrictRPC(raw, &params); err != nil {
-		return nil, pluginapi.NewRPCError(pluginapi.ErrCodeInvalidParams, "invalid telegram/edit_message params")
-	}
-	if params.MessageID <= 0 {
-		return nil, pluginapi.NewRPCError(pluginapi.ErrCodeInvalidParams, "message_id must be positive")
-	}
-	parseMode, ok := normalizeParseMode(params.ParseMode)
-	if !ok {
-		return nil, pluginapi.NewRPCError(pluginapi.ErrCodeInvalidParams, "unsupported parse_mode")
-	}
-	text := sanitizeOutboundText(params.Text, parseMode, 0)
-	if text == "" {
-		return nil, pluginapi.NewRPCError(pluginapi.ErrCodeInvalidParams, "text is required")
-	}
-	cfg, bot, _, err := p.requireState()
-	if err != nil {
-		return nil, err
-	}
-	notMod, err := bot.EditMessageText(ctx, cfg.ChatID, params.MessageID, text, parseMode, params.ReplyMarkup, params.DisableWebPagePreview)
-	if err != nil {
-		return nil, pluginapi.NewRPCError(pluginapi.ErrCodeUnavailable, err.Error())
-	}
-	return TelegramEditMessageResult{MessageID: params.MessageID, NotModified: notMod}, nil
 }

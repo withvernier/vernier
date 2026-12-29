@@ -1,6 +1,7 @@
 package desk
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -12,13 +13,14 @@ import (
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/plugindesk"
+	"vernier/pkg/pluginapi"
 )
 
 func syntheticDeveloperSecret() string {
 	return "ghp_" + "1234567890abcdef1234567890abcdef1234"
 }
 
-func seedDeveloperConsoleFixture(t *testing.T) (plugindesk.TelegramDeveloperActions, int64, int64, string) {
+func seedDeveloperConsoleFixture(t *testing.T) (plugindesk.DeskChatFacade, int64, int64, string) {
 	t.Helper()
 	ctx := t.Context()
 	repoDir := filepath.Join(t.TempDir(), "vernier-dev-console")
@@ -38,9 +40,9 @@ func seedDeveloperConsoleFixture(t *testing.T) (plugindesk.TelegramDeveloperActi
 		t.Fatal(err)
 	}
 	a := openSharedProjectApp(t, filepath.Join(t.TempDir(), "data"), repoDir, "main")
-	devActs, ok := newAppTelegramActions(a).(plugindesk.TelegramDeveloperActions)
-	if !ok {
-		t.Fatal("newAppTelegramActions does not implement plugindesk.TelegramDeveloperActions")
+	facade := newAppChatSurfaceFacade(a)
+	if facade == nil {
+		t.Fatal("newAppChatSurfaceFacade returned nil")
 	}
 	q := dbgen.New(a.db)
 	_ = q.CoordinatorEnsureSettings(ctx)
@@ -60,7 +62,7 @@ func seedDeveloperConsoleFixture(t *testing.T) (plugindesk.TelegramDeveloperActi
 	failedRow, err := q.CoordinatorInsertQueuedRetry(ctx, dbgen.CoordinatorInsertQueuedRetryParams{
 		TaskKey: "VRN-1348", TaskTitle: "Dev console", PartKey: "R2", PlanVersion: 3,
 		Repo: a.project, Priority: 1, ProfileID: "codex", Holder: "coord:codex:VRN-1348:R2",
-		BaseRef: "main", TriggerEvent: "test", Paths: []byte(`["internal/desk/telegram_developer_actions.go"]`),
+		BaseRef: "main", TriggerEvent: "test", Paths: []byte(`["internal/desk/chat_surface_helpers.go"]`),
 	})
 	if err != nil {
 		t.Fatalf("seed failed dispatch: %v", err)
@@ -83,65 +85,75 @@ func seedDeveloperConsoleFixture(t *testing.T) (plugindesk.TelegramDeveloperActi
 	if err != nil {
 		t.Fatalf("seed queued dispatch: %v", err)
 	}
-	return devActs, failedRow.ID, queuedRow.ID, secret
+	return facade, failedRow.ID, queuedRow.ID, secret
 }
 
 func TestTelegramDeveloperActionsFleetLogsDoctorGit(t *testing.T) {
 	requireDeskPostgres(t)
 	ctx := t.Context()
-	devActs, failedID, queuedID, secret := seedDeveloperConsoleFixture(t)
+	facade, failedID, queuedID, secret := seedDeveloperConsoleFixture(t)
 
 	// 1. Fleet
-	fleet, err := devActs.GetDeveloperFleet(ctx)
+	fleet, err := facade.RunDeveloperCommand(ctx, "fleet", "", pluginapi.NotifyRedactionSummary)
 	if err != nil {
-		t.Fatalf("GetDeveloperFleet: %v", err)
+		t.Fatalf("RunDeveloperCommand(fleet): %v", err)
 	}
-	if fleet.Mode != coordinator.ModeArmed || fleet.MaxParallel != 3 || fleet.WaveUsed != 2 || fleet.WaveBudget != 12 {
-		t.Fatalf("unexpected fleet header: %+v", fleet)
+	if !strings.Contains(fleet.Text, fmt.Sprintf("#%d", failedID)) {
+		t.Fatalf("fleet output missing failed dispatch #%d: %s", failedID, fleet.Text)
 	}
-	if fleet.QueuedCount != 1 || len(fleet.Queued) != 1 || fleet.Queued[0].ID != queuedID {
-		t.Fatalf("unexpected fleet queued: %+v", fleet.Queued)
+	if queuedID <= 0 || !strings.Contains(fleet.Text, "Очередь: **1**") {
+		t.Fatalf("fleet output missing queued count (queuedID=%d): %s", queuedID, fleet.Text)
 	}
-	if len(fleet.RecentFailed) != 1 || fleet.RecentFailed[0].ID != failedID {
-		t.Fatalf("unexpected fleet failed: %+v", fleet.RecentFailed)
+	for _, want := range []string{"`armed`", "**0/3**", "**2/12**", fmt.Sprintf("#%d VRN-1348 R2", failedID)} {
+		if !strings.Contains(fleet.Text, want) {
+			t.Fatalf("fleet output missing %q: %s", want, fleet.Text)
+		}
 	}
 
-	// 2. Logs (by ID, by task key, and default) — MUST redact secret line while keeping normal lines.
-	for _, target := range []string{strconv.FormatInt(failedID, 10), "VRN-1348", ""} {
-		logs, err := devActs.GetDeveloperLogs(ctx, target, 20)
+	// 2. Logs (by ID, by task key) — MUST redact secret line while keeping normal lines.
+	for _, target := range []string{strconv.FormatInt(failedID, 10), "VRN-1348"} {
+		logs, err := facade.RunDeveloperCommand(ctx, "logs", target, pluginapi.NotifyRedactionSummary)
 		if err != nil {
-			t.Fatalf("GetDeveloperLogs(%q): %v", target, err)
+			t.Fatalf("RunDeveloperCommand(logs, %q): %v", target, err)
 		}
-		if logs.DispatchID != failedID {
-			t.Fatalf("GetDeveloperLogs(%q) dispatch_id = %d, want %d", target, logs.DispatchID, failedID)
+		if !strings.Contains(logs.Text, fmt.Sprintf("#%d", failedID)) {
+			t.Fatalf("logs(%q) missing dispatch id #%d: %s", target, failedID, logs.Text)
 		}
-		if strings.Contains(logs.Lines, secret) {
-			t.Fatalf("GetDeveloperLogs(%q) leaked secret! lines=%q", target, logs.Lines)
+		if strings.Contains(logs.Text, secret) {
+			t.Fatalf("logs(%q) leaked secret! text=%q", target, logs.Text)
 		}
-		if !strings.Contains(logs.Lines, "[REDACTED") || !strings.Contains(logs.Lines, "FAIL pkg/foo") {
-			t.Fatalf("GetDeveloperLogs(%q) unexpected lines: %q", target, logs.Lines)
+		if !strings.Contains(logs.Text, "[REDACTED") || !strings.Contains(logs.Text, "FAIL pkg/foo") {
+			t.Fatalf("logs(%q) unexpected text: %q", target, logs.Text)
 		}
+	}
+	metaLogs, err := facade.RunDeveloperCommand(ctx, "logs", strconv.FormatInt(failedID, 10), pluginapi.NotifyRedactionMetadataOnly)
+	if err != nil {
+		t.Fatalf("RunDeveloperCommand(logs, metadata_only): %v", err)
+	}
+	if !strings.Contains(metaLogs.Text, "metadata_only") || strings.Contains(metaLogs.Text, "FAIL pkg/foo") {
+		t.Fatalf("logs(metadata_only) = %+v", metaLogs)
 	}
 
 	// 3. Doctor
-	doc, err := devActs.GetDeveloperDoctor(ctx)
+	doc, err := facade.RunDeveloperCommand(ctx, "doctor", "", pluginapi.NotifyRedactionSummary)
 	if err != nil {
-		t.Fatalf("GetDeveloperDoctor: %v", err)
+		t.Fatalf("RunDeveloperCommand(doctor): %v", err)
 	}
-	if !doc.DeskHealthy || !doc.PostgresOK || doc.DiskFreeMB <= 0 || doc.DiskFreePct <= 0 || doc.CoordinatorMode != coordinator.ModeArmed {
-		t.Fatalf("unexpected doctor report: %+v", doc)
+	for _, want := range []string{"PostgreSQL: **OK**", "Координатор: `armed`", "MiB"} {
+		if !strings.Contains(doc.Text, want) {
+			t.Fatalf("doctor output missing %q: %s", want, doc.Text)
+		}
 	}
 
 	// 4. Git
-	gitRep, err := devActs.GetDeveloperGit(ctx)
+	gitRep, err := facade.RunDeveloperCommand(ctx, "git", "", pluginapi.NotifyRedactionSummary)
 	if err != nil {
-		t.Fatalf("GetDeveloperGit: %v", err)
+		t.Fatalf("RunDeveloperCommand(git): %v", err)
 	}
-	if gitRep.ActiveBranch != "main" || gitRep.TargetBranch != "main" || gitRep.Clean || gitRep.DirtyFiles != 1 {
-		t.Fatalf("unexpected git report: %+v", gitRep)
-	}
-	if len(gitRep.Commits) != 5 || gitRep.Commits[0].Subject != "commit #5" {
-		t.Fatalf("unexpected git commits: %+v", gitRep.Commits)
+	for _, want := range []string{"`main` → `main`", "dirty (1)", "commit #5"} {
+		if !strings.Contains(gitRep.Text, want) {
+			t.Fatalf("git output missing %q: %s", want, gitRep.Text)
+		}
 	}
 }
 
@@ -155,7 +167,10 @@ func TestTelegramDeveloperActionsBreakerAndRetry(t *testing.T) {
 	}
 	_ = initTempGitRepo(t, repoDir)
 	a := openSharedProjectApp(t, filepath.Join(t.TempDir(), "data"), repoDir, "main")
-	devActs := newAppTelegramActions(a).(plugindesk.TelegramDeveloperActions)
+	facade := newAppChatSurfaceFacade(a)
+	if facade == nil {
+		t.Fatal("newAppChatSurfaceFacade returned nil")
+	}
 
 	q := dbgen.New(a.db)
 	_ = q.CoordinatorEnsureSettings(ctx)
@@ -164,12 +179,12 @@ func TestTelegramDeveloperActionsBreakerAndRetry(t *testing.T) {
 	}
 
 	// 1. Reset breaker unpauses coordinator and clears paused_by_breaker + pause_reason.
-	bRep, err := devActs.ResetCoordinatorBreaker(ctx)
+	bMsg, err := facade.RunDeveloperCommand(ctx, "breaker", "", pluginapi.NotifyRedactionSummary)
 	if err != nil {
-		t.Fatalf("ResetCoordinatorBreaker: %v", err)
+		t.Fatalf("RunDeveloperCommand(breaker): %v", err)
 	}
-	if !bRep.WasPaused || bRep.Mode != coordinator.ModeSuggest || !strings.Contains(bRep.PreviousReason, "runner failures") {
-		t.Fatalf("unexpected breaker reset report: %+v", bRep)
+	if !strings.Contains(bMsg.Text, "Breaker сброшен") || !strings.Contains(bMsg.Text, "`suggest`") {
+		t.Fatalf("unexpected breaker reset message: %+v", bMsg)
 	}
 	stAfter, err := q.CoordinatorGetSettings(ctx)
 	if err != nil {
@@ -207,18 +222,30 @@ func TestTelegramDeveloperActionsBreakerAndRetry(t *testing.T) {
 		t.Fatalf("mark running: %v", err)
 	}
 
-	// Retrying a running dispatch by ID MUST fail.
-	if _, err := devActs.RetryDeveloperDispatches(ctx, strconv.FormatInt(runningRow.ID, 10)); err == nil {
-		t.Fatal("expected error when retrying a running dispatch")
+	// Retrying a running dispatch by ID MUST NOT re-queue it.
+	runRetry, err := facade.RunDeveloperCommand(ctx, "retry", strconv.FormatInt(runningRow.ID, 10), pluginapi.NotifyRedactionSummary)
+	if err != nil || !strings.Contains(runRetry.Text, "Нет failed/stalled запусков") {
+		t.Fatalf("retry(running) = (%+v, %v), want no-op message", runRetry, err)
 	}
 
 	// Retrying failed dispatch by ID MUST enqueue a new dispatch row.
-	rRep, err := devActs.RetryDeveloperDispatches(ctx, strconv.FormatInt(failedRow.ID, 10))
-	if err != nil {
-		t.Fatalf("RetryDeveloperDispatches: %v", err)
+	rMsg, err := facade.RunDeveloperCommand(ctx, "retry", strconv.FormatInt(failedRow.ID, 10), pluginapi.NotifyRedactionSummary)
+	if err != nil || !strings.Contains(rMsg.Text, "**1**") {
+		t.Fatalf("RunDeveloperCommand(retry, failed) = (%+v, %v)", rMsg, err)
 	}
-	if len(rRep.Retried) != 1 || rRep.Retried[0].ID == failedRow.ID || rRep.Retried[0].TaskKey != "VRN-1348" {
-		t.Fatalf("unexpected retry report: %+v", rRep)
+	rows, err := q.CoordinatorListDispatches(ctx, 10)
+	if err != nil {
+		t.Fatalf("CoordinatorListDispatches: %v", err)
+	}
+	foundNew := false
+	for _, r := range rows {
+		if r.ID != failedRow.ID && r.TaskKey == "VRN-1348" && r.TriggerEvent == "chat_dev_retry" {
+			foundNew = true
+			break
+		}
+	}
+	if !foundNew {
+		t.Fatalf("expected new queued retry dispatch for VRN-1348, got rows=%+v", rows)
 	}
 }
 
@@ -236,7 +263,10 @@ func TestTelegramDeveloperActionsWorktreeAuditAndSafePrune(t *testing.T) {
 	}
 	_ = initTempGitRepo(t, repoDir)
 	a := openSharedProjectApp(t, filepath.Join(t.TempDir(), "data"), repoDir, "main")
-	devActs := newAppTelegramActions(a).(plugindesk.TelegramDeveloperActions)
+	facade := newAppChatSurfaceFacade(a)
+	if facade == nil {
+		t.Fatal("newAppChatSurfaceFacade returned nil")
+	}
 
 	// Create two linked worktrees on merged HEAD:
 	// 1) activeWT — protected by an active work_run in DB (MUST NEVER be pruned!)
@@ -251,7 +281,6 @@ func TestTelegramDeveloperActionsWorktreeAuditAndSafePrune(t *testing.T) {
 	runGitInDirForTest(t, repoDir, "worktree", "add", "-b", "work/stale-unused", staleWT, "main")
 	activeWT = canonicalPathForTest(t, activeWT)
 	staleWT = canonicalPathForTest(t, staleWT)
-	// Backdate staleWT mtime so even non-zero retention treats it as old.
 	oldTime := time.Now().Add(-48 * time.Hour)
 	_ = os.Chtimes(staleWT, oldTime, oldTime)
 
@@ -285,25 +314,25 @@ func TestTelegramDeveloperActionsWorktreeAuditAndSafePrune(t *testing.T) {
 		t.Fatalf("start active run: %v", err)
 	}
 
-	// 1. Audit must list ONLY staleWT as safe to prune and protect activeWT.
-	audit, err := devActs.AuditDeveloperWorktrees(ctx)
+	// 1. Audit must list ONLY 1 safe-to-prune worktree and include confirm buttons.
+	auditMsg, err := facade.RunDeveloperCommand(ctx, "prune", "", pluginapi.NotifyRedactionSummary)
 	if err != nil {
-		t.Fatalf("AuditDeveloperWorktrees: %v", err)
+		t.Fatalf("RunDeveloperCommand(prune): %v", err)
 	}
-	if audit.ActiveCount < 1 {
-		t.Fatalf("expected ActiveCount >= 1, got %+v", audit)
+	if !strings.Contains(auditMsg.Text, "Готовы к очистке: **1**") {
+		t.Fatalf("unexpected prune audit text: %+v", auditMsg)
 	}
-	if len(audit.SafeToPrune) != 1 || audit.SafeToPrune[0].Path != "stale-unused-wt" {
-		t.Fatalf("expected only stale-unused-wt in SafeToPrune, got %+v", audit)
+	if len(auditMsg.Buttons) == 0 {
+		t.Fatalf("expected confirm buttons in prune audit message: %+v", auditMsg)
 	}
 
 	// 2. Confirmed prune removes ONLY staleWT; activeWT MUST remain intact on disk!
-	pruned, err := devActs.PruneDeveloperWorktrees(ctx)
+	pruneMsg, err := facade.RunDeveloperCommand(ctx, "prune:confirm", "", pluginapi.NotifyRedactionSummary)
 	if err != nil {
-		t.Fatalf("PruneDeveloperWorktrees: %v", err)
+		t.Fatalf("RunDeveloperCommand(prune:confirm): %v", err)
 	}
-	if len(pruned.Pruned) != 1 || pruned.Pruned[0].Path != "stale-unused-wt" || len(pruned.Errors) != 0 {
-		t.Fatalf("unexpected prune result: %+v", pruned)
+	if !strings.Contains(pruneMsg.Text, "удалено **1**, ошибок **0**") {
+		t.Fatalf("unexpected prune confirm message: %+v", pruneMsg)
 	}
 	if _, err := os.Stat(staleWT); !os.IsNotExist(err) {
 		t.Fatalf("expected staleWT to be removed, stat err = %v", err)

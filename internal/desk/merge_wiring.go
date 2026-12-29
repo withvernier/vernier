@@ -126,7 +126,7 @@ func (a *App) handleMergeCompleted(ctx context.Context, ev integration.MergeComp
 		return
 	}
 	rt := currentPlugins(a)
-	if rt == nil || rt.TelegramBridge() == nil || a.db == nil {
+	if rt == nil || !rt.HasActiveChatBridge() || a.db == nil {
 		return
 	}
 	targetBranch := strings.TrimSpace(ev.TargetBranch)

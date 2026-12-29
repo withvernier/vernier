@@ -20,34 +20,43 @@ func TestTelegramWatchCommands(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	client := &fakeTelegramExtendedClient{
-		fakeTelegramPluginClient: fakeTelegramPluginClient{
-			batches: []fakeTelegramPollBatch{{res: TelegramPollOnceResult{
-				NextOffset: 2009,
-				Events: []TelegramInboundEvent{
-					{Kind: "command", UpdateID: 2001, MessageID: 1, UserID: "86481605", ChatID: "86481605", Command: "watch"},
-					{Kind: "command", UpdateID: 2002, MessageID: 2, UserID: "86481605", ChatID: "86481605", Command: "watch", TaskKey: "vrn-1348"},
-					{Kind: "command", UpdateID: 2003, MessageID: 3, UserID: "86481605", ChatID: "86481605", Command: "watch", TaskKey: "proj-42"},
-					{Kind: "command", UpdateID: 2004, MessageID: 4, UserID: "86481605", ChatID: "86481605", Command: "watch", TaskKey: "VRN-1348"},
-					{Kind: "command", UpdateID: 2005, MessageID: 5, UserID: "86481605", ChatID: "86481605", Command: "watch"},
-					{Kind: "command", UpdateID: 2006, MessageID: 6, UserID: "86481605", ChatID: "86481605", Command: "unwatch", TaskKey: "vrn-1348"},
-					{Kind: "command", UpdateID: 2007, MessageID: 7, UserID: "86481605", ChatID: "86481605", Command: "unwatch", TaskKey: "VRN-1348"},
-					{Kind: "command", UpdateID: 2008, MessageID: 8, UserID: "86481605", ChatID: "86481605", Command: "watch", TaskKey: "bad-key"},
-				},
-			}}},
-		},
+	if key, ok := NormalizeWatchTaskKey("  vrn-1348 "); !ok || key != "VRN-1348" {
+		t.Fatalf("NormalizeWatchTaskKey(valid) = (%q, %v), want (VRN-1348, true)", key, ok)
 	}
-	actions := &fakeTelegramExtendedActions{mode: "armed"}
-	bridge := newTestTelegramBridge(t, client, actions, plugins.IngressPolicy{
-		AllowedUsers:     map[string]bool{"86481605": true},
-		AllowedChannelID: "86481605",
-	}, pluginapi.NotifyRedactionSummary)
+	if key, ok := NormalizeWatchTaskKey("bad-key"); ok || key != "" {
+		t.Fatalf("NormalizeWatchTaskKey(invalid) = (%q, %v), want ('', false)", key, ok)
+	}
+
+	client := &fakeChatPluginClient{
+		batches: []fakeChatPollBatch{{res: pluginapi.ChatPollOnceResult{
+			NextCursor: "2009",
+			Events: []pluginapi.ChatInboundEvent{
+				{Kind: pluginapi.ChatEventKindCommand, EventID: "2001", MessageID: "1", UserID: "86481605", ChannelID: "86481605", ChannelScope: pluginapi.ChatChannelScopePrivate, Command: "watch"},
+				{Kind: pluginapi.ChatEventKindCommand, EventID: "2002", MessageID: "2", UserID: "86481605", ChannelID: "86481605", ChannelScope: pluginapi.ChatChannelScopePrivate, Command: "watch", TaskKey: "vrn-1348"},
+				{Kind: pluginapi.ChatEventKindCommand, EventID: "2003", MessageID: "3", UserID: "86481605", ChannelID: "86481605", ChannelScope: pluginapi.ChatChannelScopePrivate, Command: "watch", TaskKey: "proj-42"},
+				{Kind: pluginapi.ChatEventKindCommand, EventID: "2004", MessageID: "4", UserID: "86481605", ChannelID: "86481605", ChannelScope: pluginapi.ChatChannelScopePrivate, Command: "watch", TaskKey: "VRN-1348"},
+				{Kind: pluginapi.ChatEventKindCommand, EventID: "2005", MessageID: "5", UserID: "86481605", ChannelID: "86481605", ChannelScope: pluginapi.ChatChannelScopePrivate, Command: "watch"},
+				{Kind: pluginapi.ChatEventKindCommand, EventID: "2006", MessageID: "6", UserID: "86481605", ChannelID: "86481605", ChannelScope: pluginapi.ChatChannelScopePrivate, Command: "unwatch", TaskKey: "vrn-1348"},
+				{Kind: pluginapi.ChatEventKindCommand, EventID: "2007", MessageID: "7", UserID: "86481605", ChannelID: "86481605", ChannelScope: pluginapi.ChatChannelScopePrivate, Command: "unwatch", TaskKey: "VRN-1348"},
+				{Kind: pluginapi.ChatEventKindCommand, EventID: "2008", MessageID: "8", UserID: "86481605", ChannelID: "86481605", ChannelScope: pluginapi.ChatChannelScopePrivate, Command: "watch", TaskKey: "bad-key"},
+			},
+		}}},
+	}
+	bridge, err := NewChatBridge(client, &fakeDeskChatFacade{}, ChatBridgeConfig{
+		PluginID: DefaultTelegramPluginID, RedactionMode: pluginapi.NotifyRedactionSummary,
+		Policy: plugins.IngressPolicy{AllowedUsers: map[string]bool{"86481605": true}, AllowedChannelID: "86481605"},
+	})
+	if err != nil {
+		t.Fatalf("NewChatBridge: %v", err)
+	}
 
 	n, err := bridge.PollOnce(ctx)
 	if err != nil || n != 7 {
 		t.Fatalf("PollOnce = (%d, %v), want (7, nil)", n, err)
 	}
-	replies, _, _ := client.snapshot()
+	client.mu.Lock()
+	replies := slices.Clone(client.replies)
+	client.mu.Unlock()
 	if len(replies) != 8 {
 		t.Fatalf("replies = %d, want 8 (%+v)", len(replies), replies)
 	}
@@ -84,14 +93,14 @@ func TestTelegramWatchCommands(t *testing.T) {
 	}
 
 	// Enforce 64-task cap, preserving idempotency at the cap and allowing additions after unwatch.
-	for i := 1; i < maxTelegramWatchedTasks; i++ {
+	for i := 1; i < chatMaxWatchedTasks; i++ {
 		added, wErr := bridge.WatchTask(fmt.Sprintf("TASK-%d", i))
 		if wErr != nil || !added {
 			t.Fatalf("WatchTask(TASK-%d) = (%v, %v), want (true, nil)", i, added, wErr)
 		}
 	}
-	if len(bridge.ListWatchedTasks()) != maxTelegramWatchedTasks {
-		t.Fatalf("watched len = %d, want %d", len(bridge.ListWatchedTasks()), maxTelegramWatchedTasks)
+	if len(bridge.ListWatchedTasks()) != chatMaxWatchedTasks {
+		t.Fatalf("watched len = %d, want %d", len(bridge.ListWatchedTasks()), chatMaxWatchedTasks)
 	}
 	if added, wErr := bridge.WatchTask("PROJ-42"); wErr != nil || added {
 		t.Fatalf("WatchTask(existing at cap) = (%v, %v), want (false, nil)", added, wErr)
@@ -109,17 +118,15 @@ func TestTelegramWatchCommands(t *testing.T) {
 	// Concurrent safety under -race.
 	var wg sync.WaitGroup
 	for g := range 8 {
-		wg.Add(1)
-		go func(id int) {
-			defer wg.Done()
-			key := fmt.Sprintf("CONC-%d", id+1)
+		wg.Go(func() {
+			key := fmt.Sprintf("CONC-%d", g+1)
 			for range 20 {
 				_, _ = bridge.WatchTask(key)
 				_ = bridge.IsTaskWatched(key)
 				_ = bridge.ListWatchedTasks()
 				_ = bridge.UnwatchTask(key)
 			}
-		}(g)
+		})
 	}
 	wg.Wait()
 }

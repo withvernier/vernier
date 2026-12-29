@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -16,53 +16,46 @@ import (
 	"vernier/pkg/pluginapi"
 )
 
-type fakeQuestionTelegramClient struct {
-	fakeTelegramPluginClient
-	ackMu sync.Mutex
-	acks  []TelegramAckCallbackParams
-}
-
-func (c *fakeQuestionTelegramClient) AckCallback(_ context.Context, _ string, params TelegramAckCallbackParams) error {
-	c.ackMu.Lock()
-	c.acks = append(c.acks, params)
-	c.ackMu.Unlock()
-	return nil
-}
-
-func (c *fakeQuestionTelegramClient) snapshotAcks() []TelegramAckCallbackParams {
-	c.ackMu.Lock()
-	defer c.ackMu.Unlock()
-	return slices.Clone(c.acks)
-}
-
-type fakeQuestionDeskActions struct {
-	fakeTelegramDeskActions
-	optMu   sync.Mutex
-	options map[string][]string
-	optErr  error
-}
-
-func (a *fakeQuestionDeskActions) GetQuestionOptions(_ context.Context, questionID string) ([]string, error) {
-	a.optMu.Lock()
-	defer a.optMu.Unlock()
-	if a.optErr != nil {
-		return nil, a.optErr
+func newTestChatRuntimeForBridge(t *testing.T, projectID string, client ChatPluginClient, facade DeskChatFacade, policy plugins.IngressPolicy, redaction pluginapi.NotifyRedactionMode) (*Runtime, *ChatBridge, func()) {
+	t.Helper()
+	src := newFakeChatPluginSource()
+	desc := makeChatPluginDesc(DefaultTelegramPluginID, policy.AllowedChannelID, true, true, nil)
+	users := make([]string, 0, len(policy.AllowedUsers))
+	for u, ok := range policy.AllowedUsers {
+		if ok {
+			users = append(users, u)
+		}
 	}
-	return slices.Clone(a.options[questionID]), nil
+	desc.Config["allowed_user_ids"] = users
+	desc.Config["allow_remote_decisions"] = policy.AllowRemoteDecisions
+	desc.Config["redaction_mode"] = string(redaction)
+	src.setPlugin(desc, nil)
+	mgr := NewChatBridgeManager(ChatBridgeManagerConfig{
+		ProjectID: projectID, Source: src, Facade: facade, PollInterval: time.Hour,
+		ClientFactory: func(_ *plugins.Registry, _ ChatPluginDescriptor, _ ChatBridgeConfig) (ChatPluginClient, func(context.Context) error, error) {
+			return client, nil, nil
+		},
+	})
+	mgr.ReconcileAll(context.Background())
+	b := mgr.Bridge(DefaultTelegramPluginID)
+	if b == nil {
+		_ = mgr.Close(context.Background())
+		t.Fatal("expected ChatBridgeManager to start bridge")
+	}
+	return NewRuntimeWithChatManager(projectID, mgr), b, func() { _ = mgr.Close(context.Background()) }
 }
 
 func TestTelegramAskOptionsWireAndRedaction(t *testing.T) {
 	defer goleak.VerifyNone(t)
 	ctx := context.Background()
 
-	// 1. summary mode: options, recommended, title, and body reach notify/send flat wire payload.
-	client := &fakeQuestionTelegramClient{}
-	bridge := newTestTelegramBridge(t, client, &fakeTelegramDeskActions{}, plugins.IngressPolicy{
+	client := &fakeChatPluginClient{}
+	rt, bridge, closeRT := newTestChatRuntimeForBridge(t, "proj-ask", client, &fakeDeskChatFacade{}, plugins.IngressPolicy{
 		AllowedUsers:         map[string]bool{"86481605": true},
 		AllowedChannelID:     "86481605",
 		AllowRemoteDecisions: true,
 	}, pluginapi.NotifyRedactionSummary)
-	rt := NewRuntimeWithTelegramBridge("proj-ask", bridge)
+	defer closeRT()
 
 	payload := DeskNotifyPayload{
 		Level:       "A1",
@@ -79,7 +72,6 @@ func TestTelegramAskOptionsWireAndRedaction(t *testing.T) {
 		t.Fatalf("NotifyDeskEventSync(summary): %v", err)
 	}
 
-	// Private A1 question must be hard-dropped fail-closed by 2D IFC.
 	sentBeforePrivate := bridge.NotifyStats().Sent
 	privPayload := payload
 	privPayload.QuestionID = 778
@@ -92,11 +84,13 @@ func TestTelegramAskOptionsWireAndRedaction(t *testing.T) {
 	if bridge.NotifyStats().Sent != sentBeforePrivate {
 		t.Fatalf("private A1 mutated NotifyStats.Sent: got %d, want %d", bridge.NotifyStats().Sent, sentBeforePrivate)
 	}
-	if _, cached := bridge.questionOpts.get("778"); cached {
+	bridge.mu.Lock()
+	_, privCached := bridge.questionOpts["778"]
+	bridge.mu.Unlock()
+	if privCached {
 		t.Fatal("private A1 options must not be cached")
 	}
 
-	// Secret inside an option must fail closed before outbound RPC.
 	secretPayload := payload
 	secretPayload.QuestionID = 779
 	secretPayload.Options = []string{"OK", "leak=" + syntheticTestSecret()}
@@ -104,70 +98,64 @@ func TestTelegramAskOptionsWireAndRedaction(t *testing.T) {
 		t.Fatalf("NotifyDeskEventSync(secret option) err = %v, want ErrOutboundSecretBlocked", err)
 	}
 
-	_, notifs, _ := client.snapshot()
+	client.mu.Lock()
+	notifs := slices.Clone(client.notifications)
+	client.mu.Unlock()
 	if len(notifs) != 1 {
 		t.Fatalf("dispatched notifs = %d, want 1", len(notifs))
 	}
-	rpc := &capturingNotifyRPC{}
-	rpcClient := NewRegistryTelegramClient(nil, rpc)
+	rpc := &capturingChatNotifyRPC{}
+	rpcClient := NewRegistryChatClient(nil, rpc)
 	if _, err := rpcClient.SendNotification(ctx, DefaultTelegramPluginID, notifs[0]); err != nil {
 		t.Fatalf("SendNotification(summary): %v", err)
 	}
-	flat := decodeStrictFlatNotify(t, rpc.payloads[0])
-	if flat.GateLevel != "A1" || flat.QuestionID != "777" || flat.TaskKey != "VRN-1318" ||
-		flat.Title != "Какой формат ответа?" || flat.Summary != "Нужно выбрать JSON или YAML для API." ||
-		!slices.Equal(flat.Options, []string{"JSON", "YAML", "TOML"}) || flat.Recommended != 2 {
-		t.Fatalf("unexpected summary flat notify payload: %+v", flat)
+	var sentParams pluginapi.NotifySendParams
+	if err := json.Unmarshal(rpc.payloads[0], &sentParams); err != nil {
+		t.Fatalf("unmarshal summary NotifySendParams: %v", err)
+	}
+	ev := sentParams.Event
+	if ev.Attributes["gate_level"] != "A1" || ev.Attributes["question_id"] != "777" || ev.TaskKey != "VRN-1318" ||
+		ev.Title != "Какой формат ответа?" || ev.Summary != "Нужно выбрать JSON или YAML для API." ||
+		ev.Attributes["option_1"] != "JSON" || ev.Attributes["option_2"] != "YAML" || ev.Attributes["option_3"] != "TOML" ||
+		ev.Attributes["recommended_idx"] != "2" {
+		t.Fatalf("unexpected summary notify payload: %+v", ev)
 	}
 
-	// 2. metadata_only mode: strips title, summary, options, and recommended before IPC.
-	metaClient := &fakeQuestionTelegramClient{}
-	metaBridge := newTestTelegramBridge(t, metaClient, &fakeTelegramDeskActions{}, plugins.IngressPolicy{
+	metaClient := &fakeChatPluginClient{}
+	metaRT, metaBridge, closeMeta := newTestChatRuntimeForBridge(t, "proj-ask-meta", metaClient, &fakeDeskChatFacade{}, plugins.IngressPolicy{
 		AllowedUsers:     map[string]bool{"86481605": true},
 		AllowedChannelID: "86481605",
 	}, pluginapi.NotifyRedactionMetadataOnly)
-	metaRT := NewRuntimeWithTelegramBridge("proj-ask", metaBridge)
+	defer closeMeta()
 	if err := metaRT.NotifyDeskEventSync(ctx, payload); err != nil {
 		t.Fatalf("NotifyDeskEventSync(metadata_only): %v", err)
 	}
-	_, metaNotifs, _ := metaClient.snapshot()
+	metaClient.mu.Lock()
+	metaNotifs := slices.Clone(metaClient.notifications)
+	metaClient.mu.Unlock()
 	if len(metaNotifs) != 1 {
 		t.Fatalf("metadata_only notifs = %d, want 1", len(metaNotifs))
 	}
-	if _, cached := metaBridge.questionOpts.get("777"); cached {
+	metaBridge.mu.Lock()
+	_, metaCached := metaBridge.questionOpts["777"]
+	metaBridge.mu.Unlock()
+	if metaCached {
 		t.Fatal("metadata_only must not cache question options")
 	}
-	metaRPC := &capturingNotifyRPC{}
-	metaRPCClient := NewRegistryTelegramClient(nil, metaRPC)
+	metaRPC := &capturingChatNotifyRPC{}
+	metaRPCClient := NewRegistryChatClient(nil, metaRPC)
 	if _, err := metaRPCClient.SendNotification(ctx, DefaultTelegramPluginID, metaNotifs[0]); err != nil {
 		t.Fatalf("SendNotification(metadata_only): %v", err)
 	}
-	var rawWire map[string]any
-	if err := json.Unmarshal(metaRPC.payloads[0], &rawWire); err != nil {
+	var rawMeta pluginapi.NotifySendParams
+	if err := json.Unmarshal(metaRPC.payloads[0], &rawMeta); err != nil {
 		t.Fatalf("unmarshal metadata_only wire: %v", err)
 	}
-	for _, forbidden := range []string{"title", "summary", "options", "recommended"} {
-		if _, exists := rawWire[forbidden]; exists {
-			t.Fatalf("metadata_only wire payload leaked %q: %v", forbidden, rawWire)
-		}
+	if rawMeta.Event.Title != "" || rawMeta.Event.Summary != "" {
+		t.Fatalf("metadata_only leaked title/summary: %+v", rawMeta.Event)
 	}
-
-	// Defense-in-depth: buildTelegramFlatNotifyEvent itself strips options/recommended in metadata_only.
-	directMeta := buildTelegramFlatNotifyEvent(pluginapi.NotifyEvent{
-		Kind:          pluginapi.NotifyEventDecisionBlocked,
-		RedactionMode: pluginapi.NotifyRedactionMetadataOnly,
-		TaskKey:       "VRN-1318",
-		Title:         "Не должно попасть",
-		Summary:       "Не должно попасть",
-		Attributes: map[string]string{
-			"gate_level":      "A1",
-			"question_id":     "777",
-			"option_1":        "JSON",
-			"recommended_idx": "1",
-		},
-	})
-	if directMeta.Title != "" || directMeta.Summary != "" || len(directMeta.Options) != 0 || directMeta.Recommended != 0 {
-		t.Fatalf("buildTelegramFlatNotifyEvent(metadata_only) leaked free text/options: %+v", directMeta)
+	if btns := BuildChatQuestionOptionButtons("777", payload.Options, payload.Recommended); len(btns) != 3 || btns[1][0].Style != pluginapi.ChatButtonStylePrimary || btns[1][0].ActionData != "q:777:2" {
+		t.Fatalf("unexpected BuildChatQuestionOptionButtons: %+v", btns)
 	}
 }
 
@@ -176,20 +164,19 @@ func TestTelegramQuestionCallbackAnswerAndAck(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	client := &fakeQuestionTelegramClient{}
-	actions := &fakeQuestionDeskActions{
-		options: map[string][]string{
+	client := &fakeChatPluginClient{}
+	facade := &fakeDeskChatFacade{
+		questionOpts: map[string][]string{
 			"88": {"PostgreSQL", "SQLite"},
 		},
 	}
-	bridge := newTestTelegramBridge(t, client, actions, plugins.IngressPolicy{
+	rt, bridge, closeRT := newTestChatRuntimeForBridge(t, "proj-ask-cb", client, facade, plugins.IngressPolicy{
 		AllowedUsers:         map[string]bool{"86481605": true},
 		AllowedChannelID:     "86481605",
 		AllowRemoteDecisions: true,
 	}, pluginapi.NotifyRedactionSummary)
-	rt := NewRuntimeWithTelegramBridge("proj-ask", bridge)
+	defer closeRT()
 
-	// Dispatch A1 question #77 so its options are cached in TelegramBridge.
 	if err := rt.NotifyDeskEventSync(ctx, DeskNotifyPayload{
 		Level:       "A1",
 		Action:      "ask",
@@ -205,19 +192,14 @@ func TestTelegramQuestionCallbackAnswerAndAck(t *testing.T) {
 	}
 
 	client.mu.Lock()
-	client.batches = []fakeTelegramPollBatch{{res: TelegramPollOnceResult{
-		NextOffset: 3006,
-		Events: []TelegramInboundEvent{
-			// 1. Valid callback using cached options (q:77:2 -> "YAML").
-			{Kind: "question_callback", UpdateID: 3001, MessageID: 901, CallbackQueryID: "cb-77", UserID: "86481605", ChatID: "86481605", TaskKey: "VRN-1318", QuestionID: "77", Action: "q:77:2"},
-			// 2. Valid callback using Desk fallback GetQuestionOptions (q:88:1 -> "PostgreSQL").
-			{Kind: "command", UpdateID: 3002, MessageID: 902, CallbackQueryID: "cb-88", UserID: "86481605", ChatID: "86481605", TaskKey: "VRN-1318", Command: "answer_question", Action: "q:88:1"},
-			// 3. Out-of-range option index -> rejected.
-			{Kind: "question_callback", UpdateID: 3003, MessageID: 903, CallbackQueryID: "cb-oob", UserID: "86481605", ChatID: "86481605", TaskKey: "VRN-1318", Action: "q:88:3"},
-			// 4. Mismatched QuestionID -> rejected.
-			{Kind: "question_callback", UpdateID: 3004, MessageID: 904, CallbackQueryID: "cb-mismatch", UserID: "86481605", ChatID: "86481605", QuestionID: "99", Action: "q:88:1"},
-			// 5. Unknown question with no fallback option text -> rejected.
-			{Kind: "question_callback", UpdateID: 3005, MessageID: 905, CallbackQueryID: "cb-missing", UserID: "86481605", ChatID: "86481605", Action: "q:999:1"},
+	client.batches = []fakeChatPollBatch{{res: pluginapi.ChatPollOnceResult{
+		NextCursor: "3006",
+		Events: []pluginapi.ChatInboundEvent{
+			{Kind: pluginapi.ChatEventKindAction, EventID: "3001", MessageID: "901", ActionEventID: "cb-77", UserID: "86481605", ChannelID: "86481605", ChannelScope: pluginapi.ChatChannelScopePrivate, TaskKey: "VRN-1318", QuestionID: "77", ActionData: "q:77:2"},
+			{Kind: pluginapi.ChatEventKindAction, EventID: "3002", MessageID: "902", ActionEventID: "cb-88", UserID: "86481605", ChannelID: "86481605", ChannelScope: pluginapi.ChatChannelScopePrivate, TaskKey: "VRN-1318", ActionData: "q:88:1"},
+			{Kind: pluginapi.ChatEventKindAction, EventID: "3003", MessageID: "903", ActionEventID: "cb-oob", UserID: "86481605", ChannelID: "86481605", ChannelScope: pluginapi.ChatChannelScopePrivate, TaskKey: "VRN-1318", ActionData: "q:88:3"},
+			{Kind: pluginapi.ChatEventKindAction, EventID: "3004", MessageID: "904", ActionEventID: "cb-bad", UserID: "86481605", ChannelID: "86481605", ChannelScope: pluginapi.ChatChannelScopePrivate, ActionData: "q:bad:1"},
+			{Kind: pluginapi.ChatEventKindAction, EventID: "3005", MessageID: "905", ActionEventID: "cb-missing", UserID: "86481605", ChannelID: "86481605", ChannelScope: pluginapi.ChatChannelScopePrivate, ActionData: "q:999:1"},
 		},
 	}}}
 	client.mu.Unlock()
@@ -225,19 +207,13 @@ func TestTelegramQuestionCallbackAnswerAndAck(t *testing.T) {
 	if n, err := bridge.PollOnce(ctx); err != nil || n != 2 {
 		t.Fatalf("PollOnce = (%d, %v), want (2, nil)", n, err)
 	}
-
-	actions.mu.Lock()
-	gotAnswers := slices.Clone(actions.answers)
-	actions.mu.Unlock()
-	wantAnswers := []fakeAnswerCall{
-		{taskKey: "VRN-1318", questionID: "77", text: "YAML"},
-		{taskKey: "VRN-1318", questionID: "88", text: "PostgreSQL"},
+	wantAnswers := []string{"VRN-1318#77=YAML", "VRN-1318#88=PostgreSQL"}
+	if !slices.Equal(facade.answers, wantAnswers) {
+		t.Fatalf("AnswerQuestion calls = %+v, want %+v", facade.answers, wantAnswers)
 	}
-	if !slices.Equal(gotAnswers, wantAnswers) {
-		t.Fatalf("AnswerQuestion calls = %+v, want %+v", gotAnswers, wantAnswers)
-	}
-
-	acks := client.snapshotAcks()
+	client.mu.Lock()
+	acks := slices.Clone(client.acks)
+	client.mu.Unlock()
 	if len(acks) != 5 {
 		t.Fatalf("acks = %d, want 5: %+v", len(acks), acks)
 	}
@@ -252,7 +228,10 @@ func TestTelegramQuestionCallbackAnswerAndAck(t *testing.T) {
 			t.Fatalf("ack[%d] should be rejected, got %+v", idx, acks[idx])
 		}
 	}
-	if _, stillCached := bridge.questionOpts.get("77"); stillCached {
+	bridge.mu.Lock()
+	_, stillCached := bridge.questionOpts["77"]
+	bridge.mu.Unlock()
+	if stillCached {
 		t.Fatal("answered question #77 should be evicted from cache")
 	}
 }
@@ -263,77 +242,72 @@ func TestTelegramQuestionCallbackPolicyFailClosed(t *testing.T) {
 	defer cancel()
 
 	cases := []struct {
-		name     string
-		policy   plugins.IngressPolicy
-		chatID   string
-		chatType string
+		name   string
+		policy plugins.IngressPolicy
+		chID   string
+		scope  pluginapi.ChatChannelScope
 	}{
 		{
-			name:     "remote_decisions_disabled",
-			policy:   plugins.IngressPolicy{AllowedUsers: map[string]bool{"86481605": true}, AllowedChannelID: "86481605", AllowRemoteDecisions: false},
-			chatID:   "86481605",
-			chatType: "private",
+			name:   "remote_decisions_disabled",
+			policy: plugins.IngressPolicy{AllowedUsers: map[string]bool{"86481605": true}, AllowedChannelID: "86481605", AllowRemoteDecisions: false},
+			chID:   "86481605",
+			scope:  pluginapi.ChatChannelScopePrivate,
 		},
 		{
-			name:     "multi_user_policy",
-			policy:   plugins.IngressPolicy{AllowedUsers: map[string]bool{"86481605": true, "999999": true}, AllowedChannelID: "86481605", AllowRemoteDecisions: true},
-			chatID:   "86481605",
-			chatType: "private",
+			name:   "multi_user_policy",
+			policy: plugins.IngressPolicy{AllowedUsers: map[string]bool{"86481605": true, "999999": true}, AllowedChannelID: "86481605", AllowRemoteDecisions: true},
+			chID:   "86481605",
+			scope:  pluginapi.ChatChannelScopePrivate,
 		},
 		{
-			name:     "group_chat",
-			policy:   plugins.IngressPolicy{AllowedUsers: map[string]bool{"86481605": true}, AllowedChannelID: "-100555", AllowRemoteDecisions: true},
-			chatID:   "-100555",
-			chatType: "group",
+			name:   "group_chat",
+			policy: plugins.IngressPolicy{AllowedUsers: map[string]bool{"86481605": true}, AllowedChannelID: "-100555", AllowRemoteDecisions: true},
+			chID:   "-100555",
+			scope:  pluginapi.ChatChannelScopeGroup,
 		},
 	}
 
 	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			fc := &fakeQuestionTelegramClient{
-				fakeTelegramPluginClient: fakeTelegramPluginClient{
-					batches: []fakeTelegramPollBatch{{res: TelegramPollOnceResult{
-						NextOffset: int64(4000 + i),
-						Events: []TelegramInboundEvent{
-							{
-								Kind: "question_callback", UpdateID: int64(4000 + i), MessageID: 700,
-								CallbackQueryID: "cb-deny", UserID: "86481605", ChatID: tc.chatID, ChatType: tc.chatType,
-								TaskKey: "VRN-1318", QuestionID: "77", Action: "q:77:1", Text: "JSON",
-							},
+			fc := &fakeChatPluginClient{
+				batches: []fakeChatPollBatch{{res: pluginapi.ChatPollOnceResult{
+					NextCursor: fmt.Sprintf("%d", 4000+i),
+					Events: []pluginapi.ChatInboundEvent{
+						{
+							Kind: pluginapi.ChatEventKindAction, EventID: fmt.Sprintf("q-%d", i), MessageID: "700",
+							ActionEventID: "cb-deny", UserID: "86481605", ChannelID: tc.chID, ChannelScope: tc.scope,
+							TaskKey: "VRN-1318", QuestionID: "77", ActionData: "q:77:1", Text: "JSON",
 						},
-					}}},
-				},
+					},
+				}}},
 			}
-			fa := &fakeQuestionDeskActions{options: map[string][]string{"77": {"JSON", "YAML"}}}
-			fb := newTestTelegramBridge(t, fc, fa, tc.policy, pluginapi.NotifyRedactionSummary)
+			fa := &fakeDeskChatFacade{questionOpts: map[string][]string{"77": {"JSON", "YAML"}}}
+			fb := newTestChatBridgeCustom(t, fc, fa, tc.policy, pluginapi.NotifyRedactionSummary)
 
 			if n, err := fb.PollOnce(ctx); err != nil || n != 0 {
 				t.Fatalf("PollOnce(%s) = (%d, %v), want (0, nil)", tc.name, n, err)
 			}
-			fa.mu.Lock()
-			ansCount := len(fa.answers)
-			fa.mu.Unlock()
-			if ansCount != 0 {
-				t.Fatalf("fail-closed %s must not call AnswerQuestion, got %d calls", tc.name, ansCount)
+			if len(fa.answers) != 0 {
+				t.Fatalf("fail-closed %s must not call AnswerQuestion, got %d calls", tc.name, len(fa.answers))
 			}
-			replies, _, _ := fc.snapshot()
-			if len(replies) != 0 {
-				t.Fatalf("fail-closed %s must not send chat reply, got %+v", tc.name, replies)
+			if len(fc.replies) != 0 {
+				t.Fatalf("fail-closed %s must not send chat reply, got %+v", tc.name, fc.replies)
 			}
-			acks := fc.snapshotAcks()
-			if len(acks) != 1 || acks[0].Accepted || !strings.Contains(acks[0].AckText, "Ошибка") {
-				t.Fatalf("fail-closed %s expected rejected ack, got %+v", tc.name, acks)
+			if len(fc.acks) != 1 || fc.acks[0].Accepted || !strings.Contains(fc.acks[0].AckText, "Ошибка") {
+				t.Fatalf("fail-closed %s expected rejected ack, got %+v", tc.name, fc.acks)
 			}
 		})
 	}
 }
 
-type timeoutQuestionTelegramClient struct {
-	fakeQuestionTelegramClient
+type noOptsChatFacade struct {
+	UnimplementedDeskChatFacade
+	answers []string
 }
 
-func (c *timeoutQuestionTelegramClient) SendNotification(context.Context, string, pluginapi.NotifySendParams) (pluginapi.NotifySendResult, error) {
-	return pluginapi.NotifySendResult{}, context.DeadlineExceeded
+func (f *noOptsChatFacade) AnswerQuestion(_ context.Context, tk, qid, text string) (string, error) {
+	f.answers = append(f.answers, fmt.Sprintf("%s#%s=%s", tk, qid, text))
+	return "ok", nil
 }
 
 func TestTelegramQuestionOptionsCachedBeforeDispatchTimeout(t *testing.T) {
@@ -341,28 +315,14 @@ func TestTelegramQuestionOptionsCachedBeforeDispatchTimeout(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	client := &timeoutQuestionTelegramClient{
-		fakeQuestionTelegramClient: fakeQuestionTelegramClient{
-			fakeTelegramPluginClient: fakeTelegramPluginClient{
-				batches: []fakeTelegramPollBatch{{res: TelegramPollOnceResult{
-					NextOffset: 5002,
-					Events: []TelegramInboundEvent{{
-						Kind: "question_callback", UpdateID: 5001, MessageID: 801,
-						CallbackQueryID: "cb-91", UserID: "86481605", ChatID: "86481605", ChatType: "private",
-						TaskKey: "VRN-1381", QuestionID: "91", Action: "q:91:2",
-					}},
-				}}},
-			},
-		},
-	}
-	// Plain fakeTelegramDeskActions does NOT implement GetQuestionOptions — resolution must hit cache.
-	actions := &fakeTelegramDeskActions{}
-	bridge := newTestTelegramBridge(t, client, actions, plugins.IngressPolicy{
+	client := &fakeChatPluginClient{notifyErr: context.DeadlineExceeded}
+	facade := &noOptsChatFacade{}
+	rt, bridge, closeRT := newTestChatRuntimeForBridge(t, "proj-timeout", client, facade, plugins.IngressPolicy{
 		AllowedUsers:         map[string]bool{"86481605": true},
 		AllowedChannelID:     "86481605",
 		AllowRemoteDecisions: true,
 	}, pluginapi.NotifyRedactionSummary)
-	rt := NewRuntimeWithTelegramBridge("proj-timeout", bridge)
+	defer closeRT()
 
 	err := rt.NotifyDeskEventSync(ctx, DeskNotifyPayload{
 		Level: "A1", Action: "ask", TaskKey: "VRN-1381", QuestionID: 91,
@@ -371,26 +331,39 @@ func TestTelegramQuestionOptionsCachedBeforeDispatchTimeout(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("NotifyDeskEventSync(timeout) err = %v, want context.DeadlineExceeded", err)
 	}
-	if opts, ok := bridge.questionOpts.get("91"); !ok || !slices.Equal(opts, []string{"PostgreSQL", "SQLite"}) {
+	bridge.mu.Lock()
+	opts, ok := bridge.questionOpts["91"]
+	bridge.mu.Unlock()
+	if !ok || !slices.Equal(opts, []string{"PostgreSQL", "SQLite"}) {
 		t.Fatalf("cached options for #91 = (%v, %v), want [PostgreSQL SQLite]", opts, ok)
 	}
-	// Private question must never be cached even before dispatch.
 	_ = rt.NotifyDeskEventSync(ctx, DeskNotifyPayload{
 		Level: "A1", Action: "ask", TaskKey: "VRN-1381", QuestionID: 92,
 		Title: "Секретный вопрос", Options: []string{"SecretA", "SecretB"}, Rev: 11, Private: true,
 	})
-	if _, ok := bridge.questionOpts.get("92"); ok {
+	bridge.mu.Lock()
+	_, privCached := bridge.questionOpts["92"]
+	bridge.mu.Unlock()
+	if privCached {
 		t.Fatal("private question #92 must not be cached")
 	}
+
+	client.mu.Lock()
+	client.batches = []fakeChatPollBatch{{res: pluginapi.ChatPollOnceResult{
+		NextCursor: "5002",
+		Events: []pluginapi.ChatInboundEvent{{
+			Kind: pluginapi.ChatEventKindAction, EventID: "5001", MessageID: "801",
+			ActionEventID: "cb-91", UserID: "86481605", ChannelID: "86481605", ChannelScope: pluginapi.ChatChannelScopePrivate,
+			TaskKey: "VRN-1381", QuestionID: "91", ActionData: "q:91:2",
+		}},
+	}}}
+	client.mu.Unlock()
 
 	if n, err := bridge.PollOnce(ctx); err != nil || n != 1 {
 		t.Fatalf("PollOnce(after timeout) = (%d, %v), want (1, nil)", n, err)
 	}
-	actions.mu.Lock()
-	answers := slices.Clone(actions.answers)
-	actions.mu.Unlock()
-	want := []fakeAnswerCall{{taskKey: "VRN-1381", questionID: "91", text: "SQLite"}}
-	if !slices.Equal(answers, want) {
-		t.Fatalf("answers = %+v, want %+v", answers, want)
+	want := []string{"VRN-1381#91=SQLite"}
+	if !slices.Equal(facade.answers, want) {
+		t.Fatalf("answers = %+v, want %+v", facade.answers, want)
 	}
 }

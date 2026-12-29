@@ -3,6 +3,7 @@ package plugindesk
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"go.uber.org/goleak"
@@ -19,8 +20,8 @@ type captureNotifyRPCInvoker struct {
 func (c *captureNotifyRPCInvoker) Call(_ context.Context, method string, params, out any) error {
 	c.methods = append(c.methods, method)
 	c.payloads = append(c.payloads, params)
-	if dst, ok := out.(*telegramPluginNotifyResp); ok {
-		*dst = telegramPluginNotifyResp{Status: "delivered", ExternalID: "901"}
+	if dst, ok := out.(*pluginapi.NotifySendResult); ok {
+		*dst = pluginapi.NotifySendResult{Delivered: true, MessageID: "901"}
 	}
 	return nil
 }
@@ -29,12 +30,12 @@ func TestNotifyDeskEventMergeCompletedDispatchAndIFC(t *testing.T) {
 	defer goleak.VerifyNone(t)
 	ctx := context.Background()
 
-	client := &fakeTelegramPluginClient{}
-	bridge := newTestTelegramBridge(t, client, &fakeTelegramDeskActions{}, plugins.IngressPolicy{
+	client := &fakeChatPluginClient{}
+	rt, bridge, cleanup := newTestChatRuntimeForBridge(t, "proj-merge", client, &fakeDeskChatFacade{}, plugins.IngressPolicy{
 		AllowedUsers:     map[string]bool{"86481605": true},
 		AllowedChannelID: "86481605",
 	}, pluginapi.NotifyRedactionSummary)
-	rt := NewRuntimeWithTelegramBridge("proj-merge", bridge)
+	defer cleanup()
 
 	// 1. Public explicit merge_completed + shift.summary dispatches cleanly without review buttons or gate noise.
 	if err := rt.NotifyDeskEventSync(ctx, DeskNotifyPayload{
@@ -82,7 +83,9 @@ func TestNotifyDeskEventMergeCompletedDispatchAndIFC(t *testing.T) {
 		Private:   true,
 	})
 
-	_, notifs, _ := client.snapshot()
+	client.mu.Lock()
+	notifs := slices.Clone(client.notifications)
+	client.mu.Unlock()
 	if len(notifs) != 2 {
 		t.Fatalf("dispatched %d notifications, want 2 (private must be hard-dropped): %+v", len(notifs), notifs)
 	}
@@ -102,31 +105,33 @@ func TestNotifyDeskEventMergeCompletedDispatchAndIFC(t *testing.T) {
 		t.Fatalf("unexpected second merge event: %+v", second)
 	}
 
-	// Verify flat notify/send wire payload carries event_type, task_key, title, summary with zero gate_level/review_id.
+	// Verify notify/send wire payload carries event fields with zero gate_level/review_id.
 	rpc := &captureNotifyRPCInvoker{}
-	rpcClient := NewRegistryTelegramClient(nil, rpc)
+	rpcClient := NewRegistryChatClient(nil, rpc)
 	if _, err := rpcClient.SendNotification(ctx, DefaultTelegramPluginID, notifs[0]); err != nil {
-		t.Fatalf("registryTelegramClient.SendNotification: %v", err)
+		t.Fatalf("registryChatClient.SendNotification: %v", err)
 	}
 	if len(rpc.payloads) != 1 || rpc.methods[0] != pluginapi.MethodNotifySend {
 		t.Fatalf("captured RPC calls = (%v, %d), want ([%s], 1)", rpc.methods, len(rpc.payloads), pluginapi.MethodNotifySend)
 	}
 	raw, err := json.Marshal(rpc.payloads[0])
 	if err != nil {
-		t.Fatalf("marshal flat notify payload: %v", err)
+		t.Fatalf("marshal notify payload: %v", err)
 	}
-	var wire map[string]any
+	var wire struct {
+		Event pluginapi.NotifyEvent `json:"event"`
+	}
 	if err := json.Unmarshal(raw, &wire); err != nil {
-		t.Fatalf("unmarshal flat notify payload: %v", err)
+		t.Fatalf("unmarshal notify payload: %v", err)
 	}
-	if wire["event_type"] != "shift.summary" || wire["task_key"] != "VRN-1301" ||
-		wire["title"] != "VRN-1301 влита в main" || wire["summary"] != "Починен рендеринг карточек и /pending" {
-		t.Fatalf("unexpected notify/send flat wire payload: %v", wire)
+	if wire.Event.Kind != pluginapi.NotifyEventShiftSummary || wire.Event.TaskKey != "VRN-1301" ||
+		wire.Event.Title != "VRN-1301 влита в main" || wire.Event.Summary != "Починен рендеринг карточек и /pending" {
+		t.Fatalf("unexpected notify/send wire payload: %+v", wire.Event)
 	}
-	if _, hasGate := wire["gate_level"]; hasGate {
-		t.Fatalf("merge notify/send wire payload must omit gate_level: %v", wire)
+	if wire.Event.Attributes["gate_level"] != "" {
+		t.Fatalf("merge notify/send wire payload must omit gate_level: %v", wire.Event.Attributes)
 	}
-	if _, hasReview := wire["review_id"]; hasReview {
-		t.Fatalf("merge notify/send wire payload must omit review_id: %v", wire)
+	if wire.Event.Attributes["review_id"] != "" {
+		t.Fatalf("merge notify/send wire payload must omit review_id: %v", wire.Event.Attributes)
 	}
 }
