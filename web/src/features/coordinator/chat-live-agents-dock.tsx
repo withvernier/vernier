@@ -1,5 +1,5 @@
 import {
-  AlertTriangle, ChevronDown, ChevronUp, Clock, GitBranch, Lock, LockOpen, Play,
+  AlertTriangle, ChevronUp, Clock, GitBranch, Lock, LockOpen, Play,
   PlayCircle, RefreshCw, RotateCcw, Settings, Square, Terminal,
 } from "lucide-react";
 import * as React from "react";
@@ -15,6 +15,12 @@ import { useScrollFadeCallback } from "@/lib/use-scroll-fade";
 import {
   CONTROL_LEVELS, type CoordinatorAutonomyStatus, resolveEffectiveControlLevel,
 } from "./autonomy-api";
+import {
+  countRecentFailures,
+  DockRecentDispatchesSection,
+  DockRecentStatusChips,
+  DockWaitingBar,
+} from "./chat-live-agents-history";
 import { CoordinatorLogViewer } from "./coordinator-log-viewer";
 import { LiveDiffButton, LiveDiffDrawer, type LiveDiffTarget } from "./live-diff-drawer";
 import {
@@ -22,7 +28,7 @@ import {
   type DetectedRunner, type Dispatch, formatIdleDuration, coordinatorState,
   getDispatchStatusMeta, groupDispatches, type LogsResponse,
   type ModeRequest, normalizeDispatches, normalizeManualRuns,
-  normalizeRunners, normalizeWaiting, type ResumeRequest, resolveDefaultProfileId, type Waiting,
+  normalizeRunners, normalizeWaiting, type ResumeRequest, resolveDefaultProfileId,
 } from "./types";
 import type { DispatchApprovalSelection } from "./use-coordinator";
 
@@ -61,12 +67,19 @@ function deriveDockState(props: ChatLiveAgentsDockProps) {
   const state = coordinatorState(status, enabled, isError);
   const liveDispatches = [...grouped.stalled, ...grouped.active];
   const pendingDispatches = grouped.pending;
+  const recentDispatches = grouped.recent;
+  const failedRecentCount = countRecentFailures(recentDispatches);
   const controlMeta = enabled && autonomy ? CONTROL_LEVELS[resolveEffectiveControlLevel(autonomy)] : null;
   const isIdle = !state.notice && state.totalActiveRuns === 0 && pendingDispatches.length === 0;
   const hasBodyContent =
-    liveDispatches.length > 0 || manualRuns.length > 0 || pendingDispatches.length > 0 || waiting.length > 0;
+    liveDispatches.length > 0 ||
+    manualRuns.length > 0 ||
+    pendingDispatches.length > 0 ||
+    waiting.length > 0 ||
+    recentDispatches.length > 0;
   return {
-    ...state, manualRuns, waiting, fallbackProfile, liveDispatches, pendingDispatches, controlMeta, isIdle, hasBodyContent,
+    ...state, manualRuns, waiting, fallbackProfile, liveDispatches, pendingDispatches,
+    recentDispatches, failedRecentCount, controlMeta, isIdle, hasBodyContent,
   };
 }
 type DockState = ReturnType<typeof deriveDockState>;
@@ -348,25 +361,6 @@ function DockReadyWaveList(props: {
   );
 }
 
-function DockWaitingBar({ waiting, onOpenTask }: { waiting: Waiting[]; onOpenTask?: (code: string) => void }) {
-  if (waiting.length === 0) return null;
-  return (
-    <div data-dock-waiting-summary="true" className="flex flex-wrap items-center gap-1.5 px-3 py-1.5 text-[11px] text-muted-foreground">
-      <span className="font-medium text-foreground-secondary">{t("coordinator.dockWaitingHeading")}:</span>
-      {waiting.slice(0, 6).map((w) => (
-        <button
-          key={`${w.task}:${w.part}`} type="button" onClick={() => onOpenTask?.(w.task)}
-          title={w.reasons?.map((r) => r.message || r.code).join("; ") || undefined}
-          className="inline-flex items-center gap-1 rounded border border-border-subtle bg-surface-subtle/50 px-1.5 py-0 font-mono text-[10px] text-foreground-secondary hover:border-border hover:text-foreground cursor-pointer"
-        >
-          <span>{w.task}</span>{w.part && <span className="text-muted-foreground">{w.part}</span>}
-        </button>
-      ))}
-      {waiting.length > 6 && <span className="font-mono text-[10px]">+{waiting.length - 6}</span>}
-    </div>
-  );
-}
-
 function DockHeaderActions({
   props, state,
 }: {
@@ -456,7 +450,12 @@ function DockHeaderStrip({
       >
         {state.hasBodyContent && (
           <span className="shrink-0 text-muted-foreground">
-            {expanded ? <ChevronDown className="size-3.5" /> : <ChevronUp className="size-3.5" />}
+            <ChevronUp
+              className={cn(
+                "size-3.5 transition-transform duration-200 motion-reduce:transition-none",
+                expanded && "rotate-180",
+              )}
+            />
           </span>
         )}
         {state.notice ? (
@@ -496,6 +495,11 @@ function DockHeaderStrip({
             · {t("coordinator.dockWaitingOnly", { waiting: state.waiting.length })}
           </span>
         )}
+        <DockRecentStatusChips
+          recentCount={state.recentDispatches.length}
+          failedCount={state.failedRecentCount}
+          expanded={expanded}
+        />
       </button>
       <DockHeaderActions props={props} state={state} />
     </div>
@@ -554,6 +558,18 @@ export function ChatLiveAgentsDock(props: ChatLiveAgentsDockProps) {
               onApprove={props.onApprove} onSkip={props.onSkip} onOpenTask={props.onOpenTask}
             />
             <DockWaitingBar waiting={state.waiting} onOpenTask={props.onOpenTask} />
+            <DockRecentDispatchesSection
+              recentDispatches={state.recentDispatches}
+              enabled={props.enabled}
+              busyAction={props.busyAction}
+              nowMs={nowMs}
+              logDispatchId={logDispatchId}
+              initialLogs={props.initialLogs}
+              onToggleLogs={(id) => setLogDispatchId((cur) => (cur === id ? null : id))}
+              onOpenTask={props.onOpenTask}
+              onRetryDispatch={props.onRetryDispatch}
+              onResumeDispatch={props.onResumeDispatch}
+            />
           </div>
         )}
       </SmoothCollapse>
