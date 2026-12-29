@@ -3,12 +3,16 @@ package transaction_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
+
+	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/transaction"
 )
 
@@ -255,6 +259,7 @@ func TestCloseTaskCancelAndValidationErrors(t *testing.T) {
 	taskA, numA := createTask("Задача для отмены", false)
 	taskB, numB := createTask("Задача для дубликата по UUID", false)
 	groupID, _ := createTask("Группа задач", true)
+	createCloseTestTask(t, handler, host, "Открытая дочерняя задача группы", groupID, false)
 
 	// 1. Default status with no superseded_by -> cancelled.
 	snap := readCloseTaskState(t, handler, host)
@@ -287,7 +292,7 @@ func TestCloseTaskCancelAndValidationErrors(t *testing.T) {
 		t.Fatalf("re-closing task: expected 400, got %d body=%s", dupClose.Code, dupClose.Body.String())
 	}
 
-	// 3. Closing a group task MUST return 400.
+	// 3. Closing a group task with an open child MUST return 400.
 	groupClose := doCloseTaskReq(t, handler, host, http.MethodPost, "/api/action", "", map[string]any{
 		"action": "close_task",
 		"rev":    snap.Data.Rev,
@@ -295,7 +300,7 @@ func TestCloseTaskCancelAndValidationErrors(t *testing.T) {
 		"status": "cancelled",
 	})
 	if groupClose.Code != http.StatusBadRequest {
-		t.Fatalf("closing group: expected 400, got %d body=%s", groupClose.Code, groupClose.Body.String())
+		t.Fatalf("closing group with open child: expected 400, got %d body=%s", groupClose.Code, groupClose.Body.String())
 	}
 
 	// 4. Invalid status, self superseded_by, missing superseded_by -> 400.
@@ -446,4 +451,141 @@ func assertActiveRunCannotCloseAndUUIDCanSupersede(t *testing.T, createTask func
 			}
 		}
 	}
+}
+
+func postCloseAction(t *testing.T, handler http.Handler, host, label string, payload map[string]any, wantCode int) transaction.Result {
+	t.Helper()
+	payload["rev"] = readCloseTaskState(t, handler, host).Data.Rev
+	rec := doCloseTaskReq(t, handler, host, http.MethodPost, "/api/action", "", payload)
+	if rec.Code != wantCode {
+		t.Fatalf("%s: expected %d, got %d body=%s", label, wantCode, rec.Code, rec.Body.String())
+	}
+	var out transaction.Result
+	if wantCode == http.StatusOK {
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("%s decode: %v", label, err)
+		}
+	}
+	return out
+}
+
+func createCloseTestTask(t *testing.T, handler http.Handler, host, title, parent string, group bool) (string, int) {
+	t.Helper()
+	payload := map[string]any{"action": "create", "title": title, "group": group}
+	if parent != "" {
+		payload["parent"] = parent
+	}
+	out := postCloseAction(t, handler, host, "create "+title, payload, http.StatusOK)
+	for _, tk := range readCloseTaskState(t, handler, host).Data.Tasks {
+		if tk.ID == out.Task {
+			return tk.ID, tk.Number
+		}
+	}
+	t.Fatalf("created task %s not found", out.Task)
+	return "", 0
+}
+
+func completeCloseTestTask(t *testing.T, handler http.Handler, host, taskID string) {
+	t.Helper()
+	plan := postCloseAction(t, handler, host, "plan", map[string]any{"action": "plan", "task": taskID, "rows": []map[string]any{{"Text": "Выполнить проверку"}}}, http.StatusOK)
+	postCloseAction(t, handler, host, "approve plan", map[string]any{"action": "approve", "id": plan.Request}, http.StatusOK)
+	sub := postCloseAction(t, handler, host, "submit", map[string]any{"action": "submit", "task": taskID, "part": "R1", "body": "Готово"}, http.StatusOK)
+	postCloseAction(t, handler, host, "approve result", map[string]any{"action": "approve", "id": sub.Request}, http.StatusOK)
+}
+
+func assertGroupArchived(t *testing.T, app *App, handler http.Handler, host, groupID, wantStatus, wantReason, wantSupersededBy string) {
+	t.Helper()
+	found := false
+	for _, tk := range readCloseTaskState(t, handler, host).Data.Tasks {
+		if tk.ID != groupID {
+			continue
+		}
+		found = true
+		if tk.Kind != "group" || tk.State != wantStatus || tk.ClosedStatus != wantStatus ||
+			tk.ClosedReason != wantReason || tk.SupersededBy != wantSupersededBy || tk.ClosedAt == "" {
+			t.Fatalf("unexpected closed group projection: %+v", tk)
+		}
+	}
+	if !found {
+		t.Fatalf("closed group %s missing from full state", groupID)
+	}
+	raw, err := dbgen.New(app.db).GetDeskStateSummaryJSON(t.Context(), dbgen.GetDeskStateSummaryJSONParams{Column1: 0, Column2: false})
+	if err != nil {
+		t.Fatalf("GetDeskStateSummaryJSON(0): %v", err)
+	}
+	var summary struct {
+		Tasks []struct {
+			ID string `json:"id"`
+		} `json:"tasks"`
+	}
+	if err := json.Unmarshal(raw, &summary); err != nil {
+		t.Fatalf("decode summary state: %v", err)
+	}
+	for _, tk := range summary.Tasks {
+		if tk.ID == groupID {
+			t.Fatalf("closed group %s must move to archive and be omitted from open summary", groupID)
+		}
+	}
+}
+
+func assertCancelGuard(t *testing.T, app *App, taskID string, rev int64, wantErr error) {
+	t.Helper()
+	tx, err := app.db.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin tx: %v", err)
+	}
+	defer func() { _ = tx.Rollback(t.Context()) }()
+	req := transaction.ActionRequest{Kind: transaction.ActionCancelTask, TaskID: taskID, Rev: rev}
+	principal := transaction.ActionPrincipal{Principal: deskkit.Principal{Role: deskkit.RoleOperator}}
+	if _, err := transaction.AuthorizeAndLockAction(t.Context(), tx, req, principal); !errors.Is(err, wantErr) {
+		t.Fatalf("AuthorizeAndLockAction(cancel %s): got %v, want %v", taskID, err, wantErr)
+	}
+}
+
+func TestCloseTaskGroupLifecycle(t *testing.T) {
+	app, handler, host := openCloseTaskTestApp(t)
+	closeGroup := func(label string, payload map[string]any, wantCode int) transaction.Result {
+		t.Helper()
+		payload["action"] = "close_task"
+		return postCloseAction(t, handler, host, label, payload, wantCode)
+	}
+
+	// 1. Empty group closes cleanly as cancelled and moves to archive; re-close returns 400.
+	emptyGroup, _ := createCloseTestTask(t, handler, host, "Пустая группа", "", true)
+	assertCancelGuard(t, app, emptyGroup, readCloseTaskState(t, handler, host).Data.Rev, nil)
+	if out := closeGroup("close empty group", map[string]any{"task": emptyGroup, "status": "cancelled", "reason": "Пустая группа больше не нужна"}, http.StatusOK); out.Letter == 0 {
+		t.Fatalf("expected system notice letter for closed empty group, got %+v", out)
+	}
+	assertGroupArchived(t, app, handler, host, emptyGroup, "cancelled", "Пустая группа больше не нужна", "")
+	closeGroup("re-close group", map[string]any{"task": emptyGroup, "status": "cancelled"}, http.StatusBadRequest)
+
+	// 2. Empty group closes as superseded pointing to another group.
+	targetGroup, targetNum := createCloseTestTask(t, handler, host, "Основная группа", "", true)
+	dupGroup, _ := createCloseTestTask(t, handler, host, "Дубликат группы", "", true)
+	closeGroup("supersede group", map[string]any{"task": dupGroup, "status": "superseded", "superseded_by": targetGroup, "reason": "Объединена с основной группой"}, http.StatusOK)
+	assertGroupArchived(t, app, handler, host, dupGroup, "superseded", "Объединена с основной группой", fmt.Sprintf("VRN-%d", targetNum))
+
+	// 3. Group with open child/subgroup/grandchild -> 400; once all descendants complete/close -> 200.
+	parentGroup, _ := createCloseTestTask(t, handler, host, "Группа с подзадачами", "", true)
+	childComplete, _ := createCloseTestTask(t, handler, host, "Завершаемая подзадача", parentGroup, false)
+	childCancel, _ := createCloseTestTask(t, handler, host, "Отменяемая подзадача", parentGroup, false)
+	subGroup, _ := createCloseTestTask(t, handler, host, "Вложенная подгруппа", parentGroup, true)
+	subChild, _ := createCloseTestTask(t, handler, host, "Вложенная подзадача", subGroup, false)
+
+	assertCancelGuard(t, app, parentGroup, readCloseTaskState(t, handler, host).Data.Rev, transaction.ErrActionForbidden)
+	closeGroup("close group with open children", map[string]any{"task": parentGroup}, http.StatusBadRequest)
+	completeCloseTestTask(t, handler, host, childComplete)
+	closeGroup("cancel child task", map[string]any{"task": childCancel, "status": "cancelled"}, http.StatusOK)
+
+	// Open nested subgroup with open grandchild blocks closing both subgroup and parent group.
+	assertCancelGuard(t, app, parentGroup, readCloseTaskState(t, handler, host).Data.Rev, transaction.ErrActionForbidden)
+	closeGroup("close subgroup with open child", map[string]any{"task": subGroup}, http.StatusBadRequest)
+	closeGroup("close group with open subgroup", map[string]any{"task": parentGroup}, http.StatusBadRequest)
+
+	// Completing grandchild allows closing subgroup, which then unblocks closing parentGroup.
+	completeCloseTestTask(t, handler, host, subChild)
+	closeGroup("close nested subgroup", map[string]any{"task": subGroup, "status": "cancelled"}, http.StatusOK)
+	assertCancelGuard(t, app, parentGroup, readCloseTaskState(t, handler, host).Data.Rev, nil)
+	closeGroup("close completed group", map[string]any{"task": parentGroup, "status": "cancelled", "reason": "Все подзадачи завершены"}, http.StatusOK)
+	assertGroupArchived(t, app, handler, host, parentGroup, "cancelled", "Все подзадачи завершены", "")
 }
