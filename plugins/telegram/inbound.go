@@ -470,6 +470,9 @@ func (p *Plugin) onShutdown(_ context.Context) error {
 	return nil
 }
 func (p *Plugin) handleNotifySend(ctx context.Context, raw json.RawMessage) (any, error) {
+	if isCanonicalNotifySendParams(raw) {
+		return p.handleNotifySendV1(ctx, raw)
+	}
 	var payload NotifySendPayload
 	if err := decodeStrictRPC(raw, &payload); err != nil || strings.TrimSpace(payload.EventType) == "" {
 		return nil, pluginapi.NewRPCError(pluginapi.ErrCodeInvalidParams, "invalid notify/send params")
