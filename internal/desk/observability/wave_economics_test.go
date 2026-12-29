@@ -217,13 +217,16 @@ func seedWaveReview(t *testing.T, pool *pgxpool.Pool) int64 {
 	} {
 		desktest.MustExec(t, ctx, pool, query, waveTestTask)
 	}
+	var planReqID int64
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO review_request (task_id, plan_rev, reviewer, requested_by, artifact_ref, requested_at)
+		VALUES ($1, 1, 'local', 'agent', 'plan', $2) RETURNING id`,
+		waveTestTask, waveSecond(-1)).Scan(&planReqID); err != nil {
+		t.Fatal(err)
+	}
 	desktest.MustExec(t, ctx, pool, `
-		WITH request AS (
-			INSERT INTO review_request (task_id, plan_rev, reviewer, requested_by, artifact_ref, requested_at)
-			VALUES ($1, 1, 'local', 'agent', 'plan', $2) RETURNING id
-		)
 		INSERT INTO decision (request_id, actor_id, verdict, decided_at)
-		SELECT id, 'local', 'approve', $2 FROM request`, waveTestTask, waveSecond(-1))
+		VALUES ($1, 'local', 'approve', $2)`, planReqID, waveSecond(-1))
 	var id int64
 	if err := pool.QueryRow(ctx, `
 		INSERT INTO review_request (task_id, plan_rev, part, reviewer, requested_by, artifact_ref, requested_at)

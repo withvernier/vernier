@@ -215,6 +215,7 @@ func TestCandidateSubmitUsesActualCommitDiff(t *testing.T) {
 	taskB, wtB := startWorktree("task-b", "feat-b", "agent-b", "internal/desk/b.go", shared)
 	taskC, wtC := startWorktree("task-c", "feat-c", "agent-c", "internal/desk/c.go", shared)
 	taskD, wtD := startWorktree("task-d", "feat-d", "agent-d", "internal/desk/d.go", shared)
+	taskE, wtE := startWorktree("task-e", "feat-e", "agent-e", "internal/desk/e.go", shared)
 
 	// Task A edits and submits both a.go and shared web/openapi.json -> enters review.
 	taskA.Action, taskA.Body = "submit", "tested"
@@ -224,6 +225,19 @@ func TestCandidateSubmitUsesActualCommitDiff(t *testing.T) {
 	})
 	f.post(t, taskA, 200)
 	reqA := f.Tasks[0].Parts[0].Request
+
+	// With a valid derived_paths policy on main, derived-only overlap on submit is allowed.
+	taskE.Action, taskE.Body = "submit", "tested"
+	taskE.SHA = writeAndCommit(wtE, "task E edits derived shared", map[string]string{
+		"internal/desk/e.go": "package desk\n",
+		shared:               `{"openapi":"3.1.0","info":{"title":"E"}}`,
+	})
+	f.post(t, taskE, 200)
+	reqE := f.Tasks[4].Parts[0].Request
+
+	// Remove derived_paths policy on main (fail-closed) so submit enforces actual diff overlap on shared.
+	f.git("rm", "--", ".vernier/policy.yaml")
+	f.git("commit", "-m", "remove derived path policy")
 
 	// Task B declared shared web/openapi.json, but ONLY edited b.go -> submit succeeds without false collision.
 	taskB.Action, taskB.Body = "submit", "tested"
@@ -240,8 +254,9 @@ func TestCandidateSubmitUsesActualCommitDiff(t *testing.T) {
 	})
 	f.blockedCandidate(t, taskC, shared)
 
-	// Approve Task A (state == "accepted") -> Task C is STILL blocked because both commits touch shared.
+	// Approve Task A and Task E (state == "accepted") -> Task C is STILL blocked because commits touch shared.
 	f.post(t, Command{Action: "approve", ID: reqA}, 200)
+	f.post(t, Command{Action: "approve", ID: reqE}, 200)
 	f.blockedCandidate(t, taskC, shared)
 
 	// Task D declared shared web/openapi.json, but ONLY edited d.go -> submit succeeds against accepted Task A.
