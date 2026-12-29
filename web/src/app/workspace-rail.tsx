@@ -33,16 +33,72 @@ export interface ProjectItem {
   href?: string;
 }
 
+const LOCAL_WORKSPACE_FALLBACK_PROTOCOL = "http:";
+const LOCAL_WORKSPACE_FALLBACK_HOSTNAME = "127.0.0.1";
+
+function normalizeWorkspaceProtocol(raw: string): string {
+  const trimmed = raw.trim().toLowerCase();
+  const withColon = trimmed && !trimmed.endsWith(":") ? `${trimmed}:` : trimmed;
+  return withColon === "http:" || withColon === "https:"
+    ? withColon
+    : LOCAL_WORKSPACE_FALLBACK_PROTOCOL;
+}
+
+function formatWorkspaceHostname(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || /[\s/?#@]/.test(trimmed)) {
+    return LOCAL_WORKSPACE_FALLBACK_HOSTNAME;
+  }
+  if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+    return trimmed;
+  }
+  if (trimmed.includes(":")) {
+    return trimmed.indexOf(":") !== trimmed.lastIndexOf(":")
+      ? `[${trimmed}]`
+      : LOCAL_WORKSPACE_FALLBACK_HOSTNAME;
+  }
+  return trimmed;
+}
+
+function resolveWorkspaceOriginParts(opts: {
+  currentProtocol?: string;
+  currentHostname?: string;
+}): { protocol: string; hostname: string } {
+  const winLoc = typeof window !== "undefined" ? window.location : undefined;
+  const winProtocol = (winLoc?.protocol ?? "").trim().toLowerCase();
+  const hasHttpWindowLocation =
+    winProtocol === "http:" || winProtocol === "https:";
+  const protocol = normalizeWorkspaceProtocol(
+    opts.currentProtocol ?? (hasHttpWindowLocation ? winProtocol : ""),
+  );
+  const hostname = formatWorkspaceHostname(
+    opts.currentHostname ??
+      (hasHttpWindowLocation ? (winLoc?.hostname ?? "") : ""),
+  );
+  return { protocol, hostname };
+}
+
 export function buildProjectSwitcherHref(
   entry: { id: string; name: string; port?: number },
-  opts: { isRemote: boolean; currentPathname?: string },
+  opts: {
+    isRemote: boolean;
+    currentPathname?: string;
+    currentProtocol?: string;
+    currentHostname?: string;
+  },
 ): string {
   const slug = encodeURIComponent(entry.id.trim());
   if (opts.isRemote || Boolean(detectProjectBasePath(opts.currentPathname))) {
     return `/p/${slug}/`;
   }
-  if (typeof entry.port === "number" && entry.port > 0) {
-    return `http://127.0.0.1:${entry.port}/`;
+  if (
+    typeof entry.port === "number" &&
+    Number.isInteger(entry.port) &&
+    entry.port > 0 &&
+    entry.port <= 65535
+  ) {
+    const { protocol, hostname } = resolveWorkspaceOriginParts(opts);
+    return `${protocol}//${hostname}:${entry.port}/`;
   }
   return `/p/${slug}/`;
 }
@@ -54,9 +110,19 @@ export function buildLiveProjectItems(params: {
   liveBranch: string;
   isRemote: boolean;
   currentPathname?: string;
+  currentProtocol?: string;
+  currentHostname?: string;
 }): ProjectItem[] {
-  const { projects, currentProjectId, currentProjectName, liveBranch, isRemote, currentPathname } =
-    params;
+  const {
+    projects,
+    currentProjectId,
+    currentProjectName,
+    liveBranch,
+    isRemote,
+    currentPathname,
+    currentProtocol,
+    currentHostname,
+  } = params;
   if (projects && projects.length > 0) {
     return projects.map((entry) => {
       const isCurrent =
@@ -67,7 +133,12 @@ export function buildLiveProjectItems(params: {
         branch: isCurrent ? liveBranch : "",
         slug: entry.id,
         port: entry.port,
-        href: buildProjectSwitcherHref(entry, { isRemote, currentPathname }),
+        href: buildProjectSwitcherHref(entry, {
+          isRemote,
+          currentPathname,
+          currentProtocol,
+          currentHostname,
+        }),
       };
     });
   }
