@@ -40,9 +40,7 @@ type (
 		IsRemote                                                bool
 		PluginsConfig                                           *runtimeconfig.Plugins
 		ChatFacade                                              DeskChatFacade
-		TelegramActions                                         TelegramDeskActions
 		SourceSignalSink                                        SourceSignalSink
-		GitHubSink                                              GitHubSignalSink
 		Discover                                                *plugins.DiscoverOptions
 		Registry                                                *plugins.Registry
 		SecretBox                                               *plugins.SecretBox
@@ -88,37 +86,22 @@ type (
 	}
 	// Runtime owns per-project plugin registry state, AEAD secret persistence, and plugin bridge lifecycles.
 	Runtime struct {
-		mu, tgMu                                                    sync.Mutex
-		reg                                                         *plugins.Registry
-		discovered                                                  map[string]plugins.DiscoveredPlugin
-		state                                                       map[string]*persistedPluginState
-		secretBox                                                   *plugins.SecretBox
-		statePath, scratchRoot, projectID                           string
-		hasCustomReg, closed                                        bool
-		chatMgr                                                     *ChatBridgeManager
-		chatFacade                                                  DeskChatFacade
-		chatClientFactory                                           ChatClientFactory
-		chatPollInterval, chatBackoff, tgPollInterval, tgMaxBackoff time.Duration
-		tgActions                                                   TelegramDeskActions
-		tgClientFactory                                             TelegramClientFactory
-		tgBridge                                                    *TelegramBridge
-		tgCleanup                                                   func(context.Context) error
-		toolsBridge                                                 *plugins.ToolsBridge
-		sourceMgr                                                   *SourceSignalBridgeManager
-		sourceOpts                                                  SourceSignalBridgeManagerOptions
-		gh                                                          githubRuntimeState
+		mu                                sync.Mutex
+		reg                               *plugins.Registry
+		discovered                        map[string]plugins.DiscoveredPlugin
+		state                             map[string]*persistedPluginState
+		secretBox                         *plugins.SecretBox
+		statePath, scratchRoot, projectID string
+		hasCustomReg, closed              bool
+		chatMgr                           *ChatBridgeManager
+		chatFacade                        DeskChatFacade
+		chatClientFactory                 ChatClientFactory
+		chatPollInterval, chatBackoff     time.Duration
+		toolsBridge                       *plugins.ToolsBridge
+		sourceMgr                         *SourceSignalBridgeManager
+		sourceOpts                        SourceSignalBridgeManagerOptions
 	}
-	GitHubSignalV1   = SourceSignalV1
-	GitHubSignalSink interface {
-		DeliverGitHubSignal(context.Context, string, GitHubSignalV1) error
-	}
-	GitHubSignalSinkFunc func(context.Context, string, GitHubSignalV1) error
-	githubRuntimeState   struct{ sink GitHubSignalSink }
 )
-
-func (f GitHubSignalSinkFunc) DeliverGitHubSignal(ctx context.Context, r string, s GitHubSignalV1) error {
-	return f(ctx, r, s)
-}
 
 var (
 	pluginOriginAPI = map[plugins.Origin]string{plugins.OriginBundled: "official", plugins.OriginUser: "local", plugins.OriginCustom: "custom", plugins.OriginRepoDeclared: "repo_declared"}
@@ -152,14 +135,11 @@ func OpenRuntime(opts RuntimeOptions) (*Runtime, error) {
 			return nil, err
 		}
 	}
-	rt := &Runtime{reg: reg, discovered: discoverPluginMap(discoverOpts), state: map[string]*persistedPluginState{}, secretBox: secretBox, statePath: statePath, scratchRoot: scratchRoot, projectID: projID, hasCustomReg: hasCustom, chatFacade: opts.ChatFacade, tgActions: opts.TelegramActions, sourceOpts: SourceSignalBridgeManagerOptions{Sink: opts.SourceSignalSink}, gh: githubRuntimeState{sink: opts.GitHubSink}}
+	rt := &Runtime{reg: reg, discovered: discoverPluginMap(discoverOpts), state: map[string]*persistedPluginState{}, secretBox: secretBox, statePath: statePath, scratchRoot: scratchRoot, projectID: projID, hasCustomReg: hasCustom, chatFacade: opts.ChatFacade, sourceOpts: SourceSignalBridgeManagerOptions{Sink: opts.SourceSignalSink}}
 	if !hasCustom {
 		loadPersistedState(rt)
 	}
 	rt.reconcileChatBridges()
-	if rt.chatFacade == nil && rt.tgActions != nil {
-		rt.reconcileTelegramBridge()
-	}
 	rt.reconcileSourceBridges()
 	return rt, nil
 }
@@ -168,14 +148,6 @@ func (rt *Runtime) Registry() *plugins.Registry {
 		return rt.reg
 	}
 	return nil
-}
-func (rt *Runtime) SetTelegramActions(actions TelegramDeskActions) {
-	if rt != nil {
-		rt.mu.Lock()
-		rt.tgActions = actions
-		rt.mu.Unlock()
-		rt.reconcileTelegramBridge()
-	}
 }
 func (rt *Runtime) SourceSignalManager() *SourceSignalBridgeManager { return rt.ensureSourceManager() }
 func (rt *Runtime) SetSourceSignalSink(s SourceSignalSink) {
@@ -219,7 +191,6 @@ func (rt *Runtime) reconcileSourceBridges() {
 		_ = mgr.ReconcileAll(context.Background())
 	}
 }
-func (rt *Runtime) reconcileGitHubBridge() { rt.reconcileSourceBridges() }
 func (rt *Runtime) Close(ctx context.Context) error {
 	if rt == nil {
 		return nil
@@ -233,7 +204,7 @@ func (rt *Runtime) Close(ctx context.Context) error {
 	custom, reg, srcMgr := rt.hasCustomReg, rt.reg, rt.sourceMgr
 	rt.closed, rt.sourceMgr = true, nil
 	rt.mu.Unlock()
-	err := cmp.Or(rt.closeChatManager(ctx), rt.stopTelegramBridge(ctx), srcMgr.Close(ctx))
+	err := cmp.Or(rt.closeChatManager(ctx), srcMgr.Close(ctx))
 	if !custom && reg != nil {
 		err = cmp.Or(err, reg.Shutdown(ctx))
 	}
@@ -497,12 +468,6 @@ func handleSecret(rt *Runtime, st plugins.PluginStatus, w http.ResponseWriter, r
 func (rt *Runtime) reconcilePluginBridges(id string) {
 	if mgr := rt.ensureChatManager(); mgr != nil {
 		mgr.ReconcilePlugin(context.Background(), id)
-	}
-	rt.mu.Lock()
-	legacyBridge := rt.chatFacade == nil && rt.tgActions != nil
-	rt.mu.Unlock()
-	if legacyBridge {
-		rt.reconcileTelegramBridge()
 	}
 	if mgr := rt.ensureSourceManager(); mgr != nil {
 		_ = mgr.ReconcilePlugin(context.Background(), id)

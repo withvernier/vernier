@@ -2,7 +2,9 @@ package merge
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 
@@ -282,4 +284,183 @@ func TestCheckOverlapResubmitExcludesPeerAncestryOutsideDeclaredPaths(t *testing
 	if _, err := EvaluateCandidate(t.Context(), cand, repo, []string{"pkg/a.go", "pkg/c.go"}, peer, true); err != nil {
 		t.Fatalf("expected no overlap when peer only modified pkg/b.go and pkg/a.go is outside peer.paths, got: %v", err)
 	}
+}
+
+func createVerifiedStackCommit(t *testing.T, repo gitcheck.Repository, runGit func(...string) string, primary string, extra ...string) string {
+	t.Helper()
+	sorted := append([]string(nil), extra...)
+	sort.Strings(sorted)
+	plans := make([]gitcheck.Integration, 0, len(sorted))
+	for _, p := range sorted {
+		plans = append(plans, gitcheck.Integration{SHA: p, CanMerge: true})
+	}
+	batch := repo.CheckBatchCompatibility(t.Context(), primary, plans)
+	if len(batch.Compatible) != len(plans) || batch.CombinedTreeOID == "" {
+		t.Fatalf("CheckBatchCompatibility failed for %s + %v: %+v", primary, sorted, batch)
+	}
+	stamp := runGit("show", "-s", "--format=%ct", primary, "--")
+	args := []string{"-C", repo.Path, "commit-tree", batch.CombinedTreeOID, "-p", primary}
+	for _, p := range sorted {
+		args = append(args, "-p", p)
+	}
+	args = append(args, "-m", "Vernier stack v1")
+	cmd := exec.CommandContext(t.Context(), "git", args...)
+	cmd.Env = append(suiteGitEnv(),
+		"GIT_AUTHOR_NAME=Vernier Stack",
+		"GIT_AUTHOR_EMAIL=stack@vernier.local",
+		"GIT_AUTHOR_DATE=@"+stamp+" +0000",
+		"GIT_COMMITTER_NAME=Vernier Stack",
+		"GIT_COMMITTER_EMAIL=stack@vernier.local",
+		"GIT_COMMITTER_DATE=@"+stamp+" +0000",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("commit-tree stack: %v\n%s", err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func createManualMergeCommit(t *testing.T, runGit func(...string) string, branch, firstParent, secondParent, msg string) string {
+	t.Helper()
+	runGit("switch", "-c", branch, firstParent)
+	runGit("merge", "--no-ff", "-m", msg, secondParent)
+	sha := strings.TrimSpace(runGit("rev-parse", "HEAD"))
+	runGit("switch", "main")
+	return sha
+}
+
+type verifiedStackFixture struct {
+	repo           gitcheck.Repository
+	runGit         func(...string) string
+	m0, m1         string
+	shaA, shaB     string
+	stackSHA, shaC string
+	partsAcceptedB []PendingPart
+}
+
+func setupVerifiedStackFixture(t *testing.T) verifiedStackFixture {
+	t.Helper()
+	repo, runGit, m0 := setupDerivedCandidateRepo(t, map[string]string{
+		"pkg/a.go": "package pkg\nconst A = 0\n",
+		"pkg/b.go": "package pkg\nconst B = 0\n",
+		"pkg/c.go": "package pkg\nconst C = 0\n",
+		"pkg/d.go": "package pkg\nconst D = 0\n",
+		"pkg/m.go": "package pkg\nconst M = 0\n",
+	})
+	shaA := commitFilesOnBranch(t, repo.Path, runGit, "feat/a", m0, "accepted A", map[string]string{
+		"pkg/a.go": "package pkg\nconst A = 1\n",
+	})
+	writeDerivedFiles(t, repo.Path, map[string]string{"pkg/m.go": "package pkg\nconst M = 1\n"})
+	runGit("add", "-A")
+	runGit("commit", "-m", "main advances to M1")
+	m1 := strings.TrimSpace(runGit("rev-parse", "main"))
+
+	shaB := commitFilesOnBranch(t, repo.Path, runGit, "feat/b", shaA, "parallel B on A", map[string]string{
+		"pkg/a.go": "package pkg\nconst A = 2\n",
+		"pkg/b.go": "package pkg\nconst B = 1\n",
+	})
+	stackSHA := createVerifiedStackCommit(t, repo, runGit, m1, shaA)
+	if !repo.VerifiedStack(t.Context(), stackSHA, m1, map[string]bool{shaA: true}) {
+		t.Fatalf("expected VerifiedStack=true for %s", stackSHA)
+	}
+	shaC := commitFilesOnBranch(t, repo.Path, runGit, "feat/c", stackSHA, "submit C on stack", map[string]string{
+		"pkg/c.go": "package pkg\nconst C = 1\n",
+	})
+	return verifiedStackFixture{
+		repo: repo, runGit: runGit, m0: m0, m1: m1,
+		shaA: shaA, shaB: shaB, stackSHA: stackSHA, shaC: shaC,
+		partsAcceptedB: []PendingPart{
+			{task: "t1", number: 1, part: "R1", state: "accepted", sha: shaA, paths: []string{"pkg/a.go"}},
+			{task: "t2", number: 2, part: "R1", state: "accepted", sha: shaB, paths: []string{"pkg/"}},
+		},
+	}
+}
+
+func TestEvaluateCandidateSubmitOnVerifiedStackAgainstParallelPeer(t *testing.T) {
+	f := setupVerifiedStackFixture(t)
+
+	t.Run("disjoint submit on verified stack passes", func(t *testing.T) {
+		cand := Candidate{Action: "submit", Task: "t3", Part: "R1", Branch: "feat/c", SHA: f.shaC}
+		if _, err := EvaluateCandidate(t.Context(), cand, f.repo, []string{"pkg/c.go"}, f.partsAcceptedB, true); err != nil {
+			t.Fatalf("submit on verified stack failed unexpectedly: %v", err)
+		}
+		partsReviewB := []PendingPart{
+			{task: "t1", number: 1, part: "R1", state: "accepted", sha: f.shaA, paths: []string{"pkg/a.go"}},
+			{task: "t2", number: 2, part: "R1", state: "review", sha: f.shaB, paths: []string{"pkg/a.go"}},
+		}
+		if _, err := EvaluateCandidate(t.Context(), cand, f.repo, []string{"pkg/c.go"}, partsReviewB, true); err != nil {
+			t.Fatalf("submit on verified stack against review peer failed unexpectedly: %v", err)
+		}
+
+		// Symmetric acceptedPeerScope: accepted peer is on top of stack (only edits pkg/b.go), candidate on A edits pkg/a.go.
+		peerOnStack := commitFilesOnBranch(t, f.repo.Path, f.runGit, "feat/peer-stack", f.stackSHA, "peer on stack", map[string]string{
+			"pkg/b.go": "package pkg\nconst B = 2\n",
+		})
+		candOnA := commitFilesOnBranch(t, f.repo.Path, f.runGit, "feat/cand-a", f.shaA, "cand on A", map[string]string{
+			"pkg/a.go": "package pkg\nconst A = 3\n",
+		})
+		symParts := []PendingPart{
+			{task: "t1", number: 1, part: "R1", state: "accepted", sha: f.shaA, paths: []string{"pkg/a.go"}},
+			{task: "t2", number: 2, part: "R1", state: "accepted", sha: peerOnStack, paths: []string{"pkg/"}},
+		}
+		if _, err := EvaluateCandidate(t.Context(), Candidate{
+			Action: "submit", Task: "t3", Part: "R1", Branch: "feat/cand-a", SHA: candOnA,
+		}, f.repo, []string{"pkg/a.go"}, symParts, true); err != nil {
+			t.Fatalf("symmetric submit against accepted peer on verified stack failed: %v", err)
+		}
+	})
+
+	t.Run("real overlap on verified stack blocked", func(t *testing.T) {
+		shaCOverlap := commitFilesOnBranch(t, f.repo.Path, f.runGit, "feat/c-overlap", f.stackSHA, "C touches pkg/a.go", map[string]string{
+			"pkg/c.go": "package pkg\nconst C = 2\n",
+			"pkg/a.go": "package pkg\nconst A = 9\n",
+		})
+		cand := Candidate{Action: "submit", Task: "t3", Part: "R1", Branch: "feat/c-overlap", SHA: shaCOverlap}
+		if _, err := EvaluateCandidate(t.Context(), cand, f.repo, []string{"pkg/c.go"}, f.partsAcceptedB, true); err == nil || !strings.Contains(err.Error(), "pkg/a.go") {
+			t.Fatalf("expected overlap on pkg/a.go, got: %v", err)
+		}
+	})
+
+	t.Run("unshared branch in verified stack blocked", func(t *testing.T) {
+		shaD := commitFilesOnBranch(t, f.repo.Path, f.runGit, "feat/d", f.m0, "accepted D", map[string]string{
+			"pkg/d.go": "package pkg\nconst D = 1\n",
+		})
+		stackWithD := createVerifiedStackCommit(t, f.repo, f.runGit, f.m1, f.shaA, shaD)
+		shaCWithD := commitFilesOnBranch(t, f.repo.Path, f.runGit, "feat/c-with-d", stackWithD, "C on stack with D", map[string]string{
+			"pkg/c.go": "package pkg\nconst C = 3\n",
+		})
+		shaBD := commitFilesOnBranch(t, f.repo.Path, f.runGit, "feat/b-d", f.shaA, "B on A touches D", map[string]string{
+			"pkg/d.go": "package pkg\nconst D = 2\n",
+		})
+		parts := []PendingPart{
+			{task: "t1", number: 1, part: "R1", state: "accepted", sha: f.shaA, paths: []string{"pkg/a.go"}},
+			{task: "t4", number: 4, part: "R1", state: "accepted", sha: shaD, paths: []string{"pkg/d.go"}},
+			{task: "t2", number: 2, part: "R1", state: "accepted", sha: shaBD, paths: []string{"pkg/d.go"}},
+		}
+		cand := Candidate{Action: "submit", Task: "t3", Part: "R1", Branch: "feat/c-with-d", SHA: shaCWithD}
+		if _, err := EvaluateCandidate(t.Context(), cand, f.repo, []string{"pkg/c.go"}, parts, true); err == nil || !strings.Contains(err.Error(), "pkg/d.go") {
+			t.Fatalf("expected overlap on unshared branch file pkg/d.go, got: %v", err)
+		}
+	})
+
+	t.Run("unverified merge commit fails closed", func(t *testing.T) {
+		manualMerge := createManualMergeCommit(t, f.runGit, "feat/manual-merge", f.m1, f.shaA, "manual merge M1 and A")
+		if f.repo.VerifiedStack(t.Context(), manualMerge, f.m1, map[string]bool{f.shaA: true}) {
+			t.Fatalf("expected VerifiedStack=false for manual merge %s", manualMerge)
+		}
+		candMerge := Candidate{Action: "submit", Task: "t3", Part: "R1", Branch: "feat/manual-merge", SHA: manualMerge}
+		if _, err := EvaluateCandidate(t.Context(), candMerge, f.repo, []string{"pkg/c.go"}, f.partsAcceptedB, true); err == nil || !strings.Contains(err.Error(), "pkg/a.go") {
+			t.Fatalf("expected fail-closed overlap on pkg/a.go for manual merge submit, got: %v", err)
+		}
+		shaCManual := commitFilesOnBranch(t, f.repo.Path, f.runGit, "feat/c-manual", manualMerge, "C on manual merge", map[string]string{
+			"pkg/c.go": "package pkg\nconst C = 4\n",
+		})
+		partsWithManual := append([]PendingPart{
+			{task: "t5", number: 5, part: "R1", state: "accepted", sha: manualMerge, paths: []string{"pkg/m.go"}},
+		}, f.partsAcceptedB...)
+		candOnManual := Candidate{Action: "submit", Task: "t3", Part: "R1", Branch: "feat/c-manual", SHA: shaCManual}
+		if _, err := EvaluateCandidate(t.Context(), candOnManual, f.repo, []string{"pkg/c.go"}, partsWithManual, true); err == nil || !strings.Contains(err.Error(), "pkg/a.go") {
+			t.Fatalf("expected fail-closed overlap on pkg/a.go above manual merge, got: %v", err)
+		}
+	})
 }

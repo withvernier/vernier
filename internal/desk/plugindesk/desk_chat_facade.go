@@ -588,12 +588,12 @@ func chatChunkText(text string, limit int) []string {
 	return chunks
 }
 
-var (
-	chatTaskKeyRe   = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[1-9][0-9]*$`)
-	chatNumericIDRe = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
-)
+var chatTaskKeyRe, chatNumericIDRe = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[1-9][0-9]*$`), regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
 
 func chatNormalizeTaskKey(raw string) (string, bool) {
-	key := strings.ToUpper(strings.TrimSpace(raw))
-	return key, key != "" && chatTaskKeyRe.MatchString(key)
+	if key := strings.ToUpper(strings.TrimSpace(raw)); chatTaskKeyRe.MatchString(key) {
+		return key, true
+	}
+	return "", false
 }
+func NormalizeWatchTaskKey(raw string) (string, bool) { return chatNormalizeTaskKey(raw) }

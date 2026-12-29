@@ -390,16 +390,20 @@ func TestChatInteractiveDualModeNDJSONParity(t *testing.T) {
 	}
 	requests := []string{
 		fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"plugin/initialize","params":{"protocol_version":1,"plugin_id":"vrn-plugin-telegram","config":{"chat_id":"%s","allowed_user_ids":["%s"],"allow_remote_decisions":true}}}`, testChatID, testUserID),
-		`{"jsonrpc":"2.0","id":2,"method":"telegram/poll_once","params":{"timeout_seconds":0}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"chat/poll_once","params":{"timeout_seconds":0}}`,
 		`{"jsonrpc":"2.0","id":3,"method":"chat/poll_once","params":{"timeout_seconds":0}}`,
-		`{"jsonrpc":"2.0","id":4,"method":"telegram/reply","params":{"text":"legacy ok"}}`,
 		fmt.Sprintf(`{"jsonrpc":"2.0","id":5,"method":"chat/reply","params":{"channel_id":"%s","text":"**chat** ok","format":"markdown"}}`, testChatID),
 		fmt.Sprintf(`{"jsonrpc":"2.0","id":6,"method":"chat/edit_message","params":{"channel_id":"%s","message_id":"910","text":"edited","format":"plain"}}`, testChatID),
-		`{"jsonrpc":"2.0","id":7,"method":"telegram/chat_action","params":{"action":"typing"}}`,
 		fmt.Sprintf(`{"jsonrpc":"2.0","id":8,"method":"chat/typing","params":{"channel_id":"%s"}}`, testChatID),
 		`{"jsonrpc":"2.0","id":9,"method":"chat/ack_action","params":{"action_event_id":"cb-201","message_id":"910","decision_key":"rev7:4","accepted":true,"ack_text":"OK"}}`,
+		`{"jsonrpc":"2.0","id":11,"method":"telegram/poll_once","params":{"timeout_seconds":0}}`,
+		`{"jsonrpc":"2.0","id":12,"method":"telegram/reply","params":{"text":"removed"}}`,
+		`{"jsonrpc":"2.0","id":13,"method":"telegram/chat_action","params":{"action":"typing"}}`,
+		`{"jsonrpc":"2.0","id":14,"method":"telegram/ack_callback","params":{"callback_query_id":"cb-201","accepted":true}}`,
+		`{"jsonrpc":"2.0","id":15,"method":"telegram/edit_message","params":{"message_id":910,"text":"removed"}}`,
 		`{"jsonrpc":"2.0","id":10,"method":"plugin/shutdown"}`,
 	}
+	legacyIDs := map[string]bool{"11": true, "12": true, "13": true, "14": true, "15": true}
 
 	reqR, reqW := io.Pipe()
 	respR, respW := io.Pipe()
@@ -420,19 +424,24 @@ func TestChatInteractiveDualModeNDJSONParity(t *testing.T) {
 		if err := json.Unmarshal(frame, &resp); err != nil {
 			t.Fatalf("unmarshal: %v", err)
 		}
-		if resp.Error != nil {
-			t.Fatalf("rpc id=%s error: %v", string(resp.ID), resp.Error)
+		id := string(resp.ID)
+		if legacyIDs[id] {
+			if resp.Error == nil || resp.Error.Code != pluginapi.ErrCodeMethodNotFound {
+				t.Fatalf("legacy rpc id=%s expected method_not_found, got result=%s err=%v", id, string(resp.Result), resp.Error)
+			}
+		} else if resp.Error != nil {
+			t.Fatalf("rpc id=%s error: %v", id, resp.Error)
 		}
-		responses[string(resp.ID)] = resp
+		responses[id] = resp
 	}
 	_ = reqW.Close()
 	if err := <-done; err != nil {
 		t.Fatalf("Serve: %v", err)
 	}
 
-	var legacyPoll TelegramPollOnceResult
-	if err := json.Unmarshal(responses["2"].Result, &legacyPoll); err != nil || len(legacyPoll.Events) != 1 || legacyPoll.NextOffset != 201 {
-		t.Fatalf("legacy poll result = %s", string(responses["2"].Result))
+	var chatPoll1 pluginapi.ChatPollOnceResult
+	if err := json.Unmarshal(responses["2"].Result, &chatPoll1); err != nil || len(chatPoll1.Events) != 1 || chatPoll1.Events[0].Command != "status" || chatPoll1.NextCursor != "201" {
+		t.Fatalf("first chat poll result = %s", string(responses["2"].Result))
 	}
 	var chatPoll pluginapi.ChatPollOnceResult
 	if err := json.Unmarshal(responses["3"].Result, &chatPoll); err != nil || len(chatPoll.Events) != 1 || chatPoll.Events[0].Kind != pluginapi.ChatEventKindDecision || chatPoll.Events[0].Decision != pluginapi.ChatDecisionApprove || chatPoll.NextCursor != "202" {

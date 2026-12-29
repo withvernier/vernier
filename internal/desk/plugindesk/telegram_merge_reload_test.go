@@ -14,181 +14,160 @@ import (
 	"vernier/pkg/pluginapi"
 )
 
-type fakeMergeReloadActions struct {
-	fakeTelegramExtendedActions
+type fakeChatMergeReloadFacade struct {
+	fakeDeskChatFacade
 
-	mu                  sync.Mutex
-	mergeList           TelegramMergeList
+	mrMu                sync.Mutex
+	mergeList           ChatMergeList
 	mergeListErr        error
-	mergeTaskRes        TelegramMergeResult
+	mergeTaskRes        ChatMergeResult
 	mergeTaskErr        error
-	mergeAllRes         TelegramMergeResult
+	mergeAllRes         ChatMergeResult
 	mergeAllErr         error
 	mergeTaskCalls      []string
 	mergeTaskRevs       []int64
 	mergeAllCalls       int
-	reloadTarget        TelegramReloadTarget
+	reloadTarget        ChatReloadTarget
 	reloadTargetErr     error
-	reloadStartRes      TelegramReloadResult
+	reloadStartRes      ChatReloadResult
 	reloadStartErr      error
 	reloadStartCalls    int
-	reloadFailureToFire *TelegramReloadNotification
-	pendingNotif        *TelegramReloadNotification
+	reloadFailureToFire *ChatReloadNotification
+	pendingNotif        *ChatReloadNotification
 	notifConsumed       bool
 	notifCh             chan struct{}
 }
 
-func (a *fakeMergeReloadActions) ListMerges(_ context.Context) (TelegramMergeList, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.mergeList, a.mergeListErr
+func (f *fakeChatMergeReloadFacade) ListMerges(_ context.Context) (ChatMergeList, error) {
+	f.mrMu.Lock()
+	defer f.mrMu.Unlock()
+	return f.mergeList, f.mergeListErr
 }
 
-func (a *fakeMergeReloadActions) ExecuteMergeTask(_ context.Context, taskKey string, rev int64) (TelegramMergeResult, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.mergeTaskCalls = append(a.mergeTaskCalls, taskKey)
-	a.mergeTaskRevs = append(a.mergeTaskRevs, rev)
-	return a.mergeTaskRes, a.mergeTaskErr
+func (f *fakeChatMergeReloadFacade) ExecuteMergeTask(_ context.Context, taskKey string, rev int64) (ChatMergeResult, error) {
+	f.mrMu.Lock()
+	defer f.mrMu.Unlock()
+	f.mergeTaskCalls = append(f.mergeTaskCalls, taskKey)
+	f.mergeTaskRevs = append(f.mergeTaskRevs, rev)
+	return f.mergeTaskRes, f.mergeTaskErr
 }
 
-func (a *fakeMergeReloadActions) ExecuteMergeAll(_ context.Context, _ int64) (TelegramMergeResult, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.mergeAllCalls++
-	return a.mergeAllRes, a.mergeAllErr
+func (f *fakeChatMergeReloadFacade) ExecuteMergeAll(_ context.Context, _ int64) (ChatMergeResult, error) {
+	f.mrMu.Lock()
+	defer f.mrMu.Unlock()
+	f.mergeAllCalls++
+	return f.mergeAllRes, f.mergeAllErr
 }
 
-func (a *fakeMergeReloadActions) InspectReloadTarget(_ context.Context) (TelegramReloadTarget, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.reloadTarget, a.reloadTargetErr
+func (f *fakeChatMergeReloadFacade) InspectReloadTarget(_ context.Context) (ChatReloadTarget, error) {
+	f.mrMu.Lock()
+	defer f.mrMu.Unlock()
+	return f.reloadTarget, f.reloadTargetErr
 }
 
-func (a *fakeMergeReloadActions) StartProjectReload(_ context.Context, onFailure func(TelegramReloadNotification)) (TelegramReloadResult, error) {
-	a.mu.Lock()
-	a.reloadStartCalls++
-	res, err := a.reloadStartRes, a.reloadStartErr
-	failNotif := a.reloadFailureToFire
-	a.mu.Unlock()
+func (f *fakeChatMergeReloadFacade) StartProjectReload(_ context.Context, onFailure func(ChatReloadNotification)) (ChatReloadResult, error) {
+	f.mrMu.Lock()
+	f.reloadStartCalls++
+	res, err := f.reloadStartRes, f.reloadStartErr
+	failNotif := f.reloadFailureToFire
+	f.mrMu.Unlock()
 	if err == nil && failNotif != nil && onFailure != nil {
 		onFailure(*failNotif)
 	}
 	return res, err
 }
 
-func (a *fakeMergeReloadActions) ConsumeReloadNotification(_ context.Context) (*TelegramReloadNotification, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.notifConsumed || a.pendingNotif == nil {
+func (f *fakeChatMergeReloadFacade) ConsumeReloadNotification(_ context.Context) (*ChatReloadNotification, error) {
+	f.mrMu.Lock()
+	defer f.mrMu.Unlock()
+	if f.notifConsumed || f.pendingNotif == nil {
 		return nil, nil
 	}
-	a.notifConsumed = true
-	cp := *a.pendingNotif
-	if a.notifCh != nil {
-		close(a.notifCh)
+	f.notifConsumed = true
+	cp := *f.pendingNotif
+	if f.notifCh != nil {
+		close(f.notifCh)
 	}
 	return &cp, nil
 }
 
-func extractInlineButtons(t *testing.T, raw any) [][]TelegramInlineButton {
+func extractInlineButtons(t *testing.T, rows [][]pluginapi.ChatButton) [][]pluginapi.ChatButton {
 	t.Helper()
-	kb, ok := raw.(*TelegramInlineKeyboardMarkup)
-	if !ok || kb == nil {
-		t.Fatalf("expected *TelegramInlineKeyboardMarkup, got %T (%v)", raw, raw)
+	if len(rows) == 0 {
+		t.Fatalf("expected non-empty semantic chat buttons, got %v", rows)
 	}
-	return kb.InlineKeyboard
+	return rows
 }
 
 func TestTelegramMergeListAndExecuteSingleBatchAndReloadButton(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
 	ctx := context.Background()
 
-	client := &fakeTelegramPluginClient{
-		batches: []fakeTelegramPollBatch{{res: TelegramPollOnceResult{
-			NextOffset: 910,
-			Events: []TelegramInboundEvent{
-				{Kind: "command", UpdateID: 901, MessageID: 11, UserID: "42", ChatID: "42", ChatType: "private", Command: "merge"},
-				{Kind: "command", UpdateID: 902, MessageID: 12, UserID: "42", ChatID: "42", ChatType: "private", Command: "merge_action", Action: "single", TaskKey: "VRN-101", Text: "VRN-101", Rev: 77},
-				{Kind: "command", UpdateID: 903, MessageID: 13, UserID: "42", ChatID: "42", ChatType: "private", Command: "merge_action", Action: "all", Text: "all"},
+	client := &fakeChatPluginClient{
+		batches: []fakeChatPollBatch{{res: pluginapi.ChatPollOnceResult{
+			NextCursor: "910",
+			Events: []pluginapi.ChatInboundEvent{
+				{Kind: pluginapi.ChatEventKindCommand, EventID: "901", MessageID: "11", UserID: "42", ChannelID: "42", ChannelScope: pluginapi.ChatChannelScopePrivate, Command: "merge"},
+				{Kind: pluginapi.ChatEventKindAction, EventID: "902", MessageID: "12", ActionEventID: "a902", ActionData: "m:VRN-101:77", UserID: "42", ChannelID: "42", ChannelScope: pluginapi.ChatChannelScopePrivate},
+				{Kind: pluginapi.ChatEventKindAction, EventID: "903", MessageID: "13", ActionEventID: "a903", ActionData: "m:all", UserID: "42", ChannelID: "42", ChannelScope: pluginapi.ChatChannelScopePrivate},
 			},
 		}}},
 	}
-	actions := &fakeMergeReloadActions{
-		mergeList: TelegramMergeList{
+	facade := &fakeChatMergeReloadFacade{
+		mergeList: ChatMergeList{
 			Project: "vernier",
 			Rev:     77,
-			Ready: []TelegramMergeItem{
+			Ready: []ChatMergeItem{
 				{TaskKey: "VRN-101", Title: "Первая задача", Target: "main", CanMerge: true, MergeMode: "fast_forward", Rev: 77},
 				{TaskKey: "VRN-102", Title: "Вторая задача", Target: "main", CanMerge: true, MergeMode: "three_way", Rev: 77},
 			},
-			Blocked: []TelegramMergeItem{
+			Blocked: []ChatMergeItem{
 				{TaskKey: "VRN-103", Title: "Конфликт", Target: "main", CanMerge: false, MergeBlocked: "грязное рабочее дерево"},
 			},
 			Reloadable: true,
 		},
-		mergeTaskRes: TelegramMergeResult{
-			Project:     "vernier",
-			Target:      "main",
-			MergedTasks: []string{"VRN-101"},
-			MergedCount: 1,
-			Mode:        "fast_forward",
-			Verified:    true,
-			Rev:         78,
-			Reloadable:  true,
+		mergeTaskRes: ChatMergeResult{
+			Project: "vernier", Target: "main", MergedTasks: []string{"VRN-101"}, MergedCount: 1,
+			Mode: "fast_forward", Verified: true, Rev: 78, Reloadable: true,
 		},
-		mergeAllRes: TelegramMergeResult{
-			Project:     "vernier",
-			Target:      "main",
-			MergedTasks: []string{"VRN-101", "VRN-102"},
-			MergedCount: 2,
-			Mode:        "three_way",
-			Verified:    true,
-			Rev:         79,
-			Reloadable:  false,
+		mergeAllRes: ChatMergeResult{
+			Project: "vernier", Target: "main", MergedTasks: []string{"VRN-101", "VRN-102"}, MergedCount: 2,
+			Mode: "three_way", Verified: true, Rev: 79, Reloadable: false,
 		},
 	}
-	bridge := newTestTelegramBridge(t, client, actions, plugins.IngressPolicy{
-		AllowedUsers:         map[string]bool{"42": true},
-		AllowedChannelID:     "42",
-		AllowRemoteDecisions: true,
+	bridge := newTestChatBridgeCustom(t, client, facade, plugins.IngressPolicy{
+		AllowedUsers: map[string]bool{"42": true}, AllowedChannelID: "42", AllowRemoteDecisions: true,
 	}, pluginapi.NotifyRedactionSummary)
 
 	n, err := bridge.PollOnce(ctx)
 	if err != nil || n != 3 {
 		t.Fatalf("PollOnce = (%d, %v), want (3, nil)", n, err)
 	}
-	replies, _, _ := client.snapshot()
-	if len(replies) != 3 {
-		t.Fatalf("replies = %d, want 3", len(replies))
+	if len(client.replies) != 3 {
+		t.Fatalf("replies = %d, want 3", len(client.replies))
 	}
-	// 1. /merge lists ready + blocked and attaches m:VRN-101:77, m:VRN-102:77, m:all buttons.
-	if !strings.Contains(replies[0].Text, "VRN-101") || !strings.Contains(replies[0].Text, "VRN-103") || !strings.Contains(replies[0].Text, "грязное рабочее дерево") {
-		t.Fatalf("unexpected /merge list text: %s", replies[0].Text)
+	if !strings.Contains(client.replies[0].Text, "VRN-101") || !strings.Contains(client.replies[0].Text, "VRN-103") || !strings.Contains(client.replies[0].Text, "грязное рабочее дерево") {
+		t.Fatalf("unexpected /merge list text: %s", client.replies[0].Text)
 	}
-	rows0 := extractInlineButtons(t, replies[0].ReplyMarkup)
-	if len(rows0) != 3 || rows0[0][0].CallbackData != "m:VRN-101:77" || rows0[1][0].CallbackData != "m:VRN-102:77" || rows0[2][0].CallbackData != "m:all" {
+	rows0 := extractInlineButtons(t, client.replies[0].Buttons)
+	if len(rows0) != 3 || rows0[0][0].ActionData != "m:VRN-101:77" || rows0[1][0].ActionData != "m:VRN-102:77" || rows0[2][0].ActionData != "m:all" {
 		t.Fatalf("unexpected /merge buttons: %+v", rows0)
 	}
-	if !strings.Contains(rows0[2][0].Text, "Слить все (2)") {
-		t.Fatalf("batch button label = %q, want Слить все (2)", rows0[2][0].Text)
+	if !strings.Contains(rows0[2][0].Label, "Слить все (2)") {
+		t.Fatalf("batch button label = %q, want Слить все (2)", rows0[2][0].Label)
 	}
-
-	// 2. Single merge success attaches 1-tap reload button for reloadable project.
-	if !strings.Contains(replies[1].Text, "VRN-101") || !strings.Contains(replies[1].Text, "A4-слияние выполнено") {
-		t.Fatalf("unexpected single merge reply: %s", replies[1].Text)
+	if !strings.Contains(client.replies[1].Text, "VRN-101") || !strings.Contains(client.replies[1].Text, "A4-слияние выполнено") {
+		t.Fatalf("unexpected single merge reply: %s", client.replies[1].Text)
 	}
-	rows1 := extractInlineButtons(t, replies[1].ReplyMarkup)
-	if len(rows1) != 1 || rows1[0][0].CallbackData != "rel:confirm" || !strings.Contains(rows1[0][0].Text, "Пересобрать и перезапустить vernier") {
+	rows1 := extractInlineButtons(t, client.replies[1].Buttons)
+	if len(rows1) != 1 || rows1[0][0].ActionData != "rel:confirm" || !strings.Contains(rows1[0][0].Label, "Пересобрать и перезапустить vernier") {
 		t.Fatalf("unexpected post-merge reload button: %+v", rows1)
 	}
-
-	// 3. Batch merge with Reloadable=false omits reload button.
-	if !strings.Contains(replies[2].Text, "Пакетное A4-слияние выполнено (2)") || replies[2].ReplyMarkup != nil {
-		t.Fatalf("unexpected batch merge reply: text=%q markup=%v", replies[2].Text, replies[2].ReplyMarkup)
+	if !strings.Contains(client.replies[2].Text, "Пакетное A4-слияние выполнено (2)") || len(client.replies[2].Buttons) != 0 {
+		t.Fatalf("unexpected batch merge reply: text=%q buttons=%+v", client.replies[2].Text, client.replies[2].Buttons)
 	}
-	if len(actions.mergeTaskCalls) != 1 || actions.mergeTaskCalls[0] != "VRN-101" || actions.mergeTaskRevs[0] != 77 || actions.mergeAllCalls != 1 {
-		t.Fatalf("unexpected action calls: task=%v revs=%v all=%d", actions.mergeTaskCalls, actions.mergeTaskRevs, actions.mergeAllCalls)
+	if len(facade.mergeTaskCalls) != 1 || facade.mergeTaskCalls[0] != "VRN-101" || facade.mergeTaskRevs[0] != 77 || facade.mergeAllCalls != 1 {
+		t.Fatalf("unexpected action calls: task=%v revs=%v all=%d", facade.mergeTaskCalls, facade.mergeTaskRevs, facade.mergeAllCalls)
 	}
 }
 
@@ -196,82 +175,66 @@ func TestTelegramMergeAndReloadFailClosedOnPolicyAndGroupChat(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
 	ctx := context.Background()
 
-	// Case 1: allow_remote_decisions=false -> /merge VRN-1, /merge all, m:..., /reload, rel:confirm all rejected with Russian message; /merge list shows no buttons.
-	clientOff := &fakeTelegramPluginClient{
-		batches: []fakeTelegramPollBatch{{res: TelegramPollOnceResult{
-			NextOffset: 1005,
-			Events: []TelegramInboundEvent{
-				{Kind: "command", UpdateID: 1001, MessageID: 21, UserID: "42", ChatID: "42", ChatType: "private", Command: "merge"},
-				{Kind: "command", UpdateID: 1002, MessageID: 22, UserID: "42", ChatID: "42", ChatType: "private", Command: "merge", TaskKey: "VRN-1", Text: "VRN-1"},
-				{Kind: "command", UpdateID: 1003, MessageID: 23, UserID: "42", ChatID: "42", ChatType: "private", Command: "merge_action", Action: "all", Text: "all"},
-				{Kind: "command", UpdateID: 1004, MessageID: 24, UserID: "42", ChatID: "42", ChatType: "private", Command: "reload"},
-				{Kind: "command", UpdateID: 1005, MessageID: 25, UserID: "42", ChatID: "42", ChatType: "private", Command: "reload_action", Action: "confirm", Text: "confirm"},
+	clientOff := &fakeChatPluginClient{
+		batches: []fakeChatPollBatch{{res: pluginapi.ChatPollOnceResult{
+			NextCursor: "1005",
+			Events: []pluginapi.ChatInboundEvent{
+				{Kind: pluginapi.ChatEventKindCommand, EventID: "1001", MessageID: "21", UserID: "42", ChannelID: "42", ChannelScope: pluginapi.ChatChannelScopePrivate, Command: "merge"},
+				{Kind: pluginapi.ChatEventKindCommand, EventID: "1002", MessageID: "22", UserID: "42", ChannelID: "42", ChannelScope: pluginapi.ChatChannelScopePrivate, Command: "merge", TaskKey: "VRN-1", Text: "VRN-1"},
+				{Kind: pluginapi.ChatEventKindAction, EventID: "1003", MessageID: "23", ActionEventID: "a1003", ActionData: "m:all", UserID: "42", ChannelID: "42", ChannelScope: pluginapi.ChatChannelScopePrivate},
+				{Kind: pluginapi.ChatEventKindCommand, EventID: "1004", MessageID: "24", UserID: "42", ChannelID: "42", ChannelScope: pluginapi.ChatChannelScopePrivate, Command: "reload"},
+				{Kind: pluginapi.ChatEventKindAction, EventID: "1005", MessageID: "25", ActionEventID: "a1005", ActionData: "rel:confirm", UserID: "42", ChannelID: "42", ChannelScope: pluginapi.ChatChannelScopePrivate},
 			},
 		}}},
 	}
-	actionsOff := &fakeMergeReloadActions{
-		mergeList: TelegramMergeList{
-			Project: "vernier",
-			Rev:     10,
-			Ready:   []TelegramMergeItem{{TaskKey: "VRN-1", CanMerge: true, Rev: 10}},
-		},
-		reloadTarget: TelegramReloadTarget{Project: "vernier", RepoPath: "/repo/vernier", Configured: true},
+	facadeOff := &fakeChatMergeReloadFacade{
+		mergeList:    ChatMergeList{Project: "vernier", Rev: 10, Ready: []ChatMergeItem{{TaskKey: "VRN-1", CanMerge: true, Rev: 10}}},
+		reloadTarget: ChatReloadTarget{Project: "vernier", RepoPath: "/repo/vernier", Configured: true},
 	}
-	bridgeOff := newTestTelegramBridge(t, clientOff, actionsOff, plugins.IngressPolicy{
-		AllowedUsers:         map[string]bool{"42": true},
-		AllowedChannelID:     "42",
-		AllowRemoteDecisions: false,
+	bridgeOff := newTestChatBridgeCustom(t, clientOff, facadeOff, plugins.IngressPolicy{
+		AllowedUsers: map[string]bool{"42": true}, AllowedChannelID: "42", AllowRemoteDecisions: false,
 	}, pluginapi.NotifyRedactionSummary)
 
 	n, err := bridgeOff.PollOnce(ctx)
 	if err != nil || n != 1 {
 		t.Fatalf("PollOnce(remote=off) = (%d, %v), want (1, nil) only read-only /merge list", n, err)
 	}
-	repliesOff, _, _ := clientOff.snapshot()
-	if len(repliesOff) != 5 {
-		t.Fatalf("repliesOff = %d, want 5 (1 list + 4 Russian rejections)", len(repliesOff))
+	if len(clientOff.replies) != 1 {
+		t.Fatalf("repliesOff = %d, want 1 (only read-only /merge list; forbidden actions silent fail-closed)", len(clientOff.replies))
 	}
-	if repliesOff[0].ReplyMarkup != nil {
-		t.Fatalf("/merge list must hide inline buttons when remote decisions disabled")
+	if len(clientOff.replies[0].Buttons) != 0 {
+		t.Fatalf("/merge list must hide buttons when remote decisions disabled: %+v", clientOff.replies[0].Buttons)
 	}
-	for i := 1; i < len(repliesOff); i++ {
-		if !strings.Contains(repliesOff[i].Text, "удалённые решения отключены") {
-			t.Fatalf("reply[%d] = %q, want clear Russian remote-decisions disabled message", i, repliesOff[i].Text)
-		}
+	if len(clientOff.acks) != 2 || clientOff.acks[0].Accepted || clientOff.acks[1].Accepted {
+		t.Fatalf("expected 2 rejected acks for disabled remote actions, got %+v", clientOff.acks)
 	}
-	if len(actionsOff.mergeTaskCalls) != 0 || actionsOff.mergeAllCalls != 0 || actionsOff.reloadStartCalls != 0 {
+	if len(facadeOff.mergeTaskCalls) != 0 || facadeOff.mergeAllCalls != 0 || facadeOff.reloadStartCalls != 0 {
 		t.Fatalf("disabled remote decisions must never execute merge or reload")
 	}
 
-	// Case 2: group chat must reject /merge VRN-1 and /reload even when allow_remote_decisions=true.
-	clientGrp := &fakeTelegramPluginClient{
-		batches: []fakeTelegramPollBatch{{res: TelegramPollOnceResult{
-			NextOffset: 1012,
-			Events: []TelegramInboundEvent{
-				{Kind: "command", UpdateID: 1010, MessageID: 31, UserID: "42", ChatID: "-10042", ChatType: "group", Command: "merge", TaskKey: "VRN-1", Text: "VRN-1"},
-				{Kind: "command", UpdateID: 1011, MessageID: 32, UserID: "42", ChatID: "-10042", ChatType: "group", Command: "reload"},
+	clientGrp := &fakeChatPluginClient{
+		batches: []fakeChatPollBatch{{res: pluginapi.ChatPollOnceResult{
+			NextCursor: "1012",
+			Events: []pluginapi.ChatInboundEvent{
+				{Kind: pluginapi.ChatEventKindCommand, EventID: "1010", MessageID: "31", UserID: "42", ChannelID: "-10042", ChannelScope: pluginapi.ChatChannelScopeGroup, Command: "merge", TaskKey: "VRN-1", Text: "VRN-1"},
+				{Kind: pluginapi.ChatEventKindAction, EventID: "1011", MessageID: "32", ActionEventID: "a1011", ActionData: "rel:confirm", UserID: "42", ChannelID: "-10042", ChannelScope: pluginapi.ChatChannelScopeGroup},
 			},
 		}}},
 	}
-	actionsGrp := &fakeMergeReloadActions{}
-	bridgeGrp := newTestTelegramBridge(t, clientGrp, actionsGrp, plugins.IngressPolicy{
-		AllowedUsers:         map[string]bool{"42": true},
-		AllowedChannelID:     "-10042",
-		AllowRemoteDecisions: true,
+	facadeGrp := &fakeChatMergeReloadFacade{}
+	bridgeGrp := newTestChatBridgeCustom(t, clientGrp, facadeGrp, plugins.IngressPolicy{
+		AllowedUsers: map[string]bool{"42": true}, AllowedChannelID: "-10042", AllowRemoteDecisions: true,
 	}, pluginapi.NotifyRedactionSummary)
 
 	n, err = bridgeGrp.PollOnce(ctx)
 	if err != nil || n != 0 {
 		t.Fatalf("PollOnce(group) = (%d, %v), want (0, nil)", n, err)
 	}
-	repliesGrp, _, _ := clientGrp.snapshot()
-	if len(repliesGrp) != 2 {
-		t.Fatalf("repliesGrp = %d, want 2 Russian group-chat rejections", len(repliesGrp))
+	if len(clientGrp.replies) != 0 {
+		t.Fatalf("repliesGrp = %d, want 0 fail-closed in group chat", len(clientGrp.replies))
 	}
-	for i, r := range repliesGrp {
-		if !strings.Contains(r.Text, "только в личном чате") {
-			t.Fatalf("group reply[%d] = %q, want private-chat Russian rejection", i, r.Text)
-		}
+	if len(clientGrp.acks) != 1 || clientGrp.acks[0].Accepted {
+		t.Fatalf("expected rejected ack in group chat, got %+v", clientGrp.acks)
 	}
 }
 
@@ -279,51 +242,43 @@ func TestTelegramMergePendingButtonsAndErrorDiagnostic(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
 	ctx := context.Background()
 
-	client := &fakeTelegramPluginClient{
-		batches: []fakeTelegramPollBatch{{res: TelegramPollOnceResult{
-			NextOffset: 1105,
-			Events: []TelegramInboundEvent{
-				{Kind: "command", UpdateID: 1101, MessageID: 41, UserID: "42", ChatID: "42", ChatType: "private", Command: "pending"},
-				{Kind: "command", UpdateID: 1102, MessageID: 42, UserID: "42", ChatID: "42", ChatType: "private", Command: "merge", TaskKey: "VRN-77", Text: "VRN-77"},
+	client := &fakeChatPluginClient{
+		batches: []fakeChatPollBatch{{res: pluginapi.ChatPollOnceResult{
+			NextCursor: "1105",
+			Events: []pluginapi.ChatInboundEvent{
+				{Kind: pluginapi.ChatEventKindCommand, EventID: "1101", MessageID: "41", UserID: "42", ChannelID: "42", ChannelScope: pluginapi.ChatChannelScopePrivate, Command: "pending"},
+				{Kind: pluginapi.ChatEventKindCommand, EventID: "1102", MessageID: "42", UserID: "42", ChannelID: "42", ChannelScope: pluginapi.ChatChannelScopePrivate, Command: "merge", TaskKey: "VRN-77", Text: "VRN-77"},
 			},
 		}}},
 	}
-	actions := &fakeMergeReloadActions{
-		fakeTelegramExtendedActions: fakeTelegramExtendedActions{
-			pending: []TelegramPendingItem{
+	facade := &fakeChatMergeReloadFacade{
+		fakeDeskChatFacade: fakeDeskChatFacade{
+			pendingItems: []ChatPendingItem{
 				{GateLevel: "A4", Kind: "merge", TaskKey: "VRN-77", Title: "Готова к слиянию", Rev: 55, Confidentiality: "public"},
 			},
 		},
-		mergeList: TelegramMergeList{
-			Project: "vernier",
-			Rev:     55,
-			Ready:   []TelegramMergeItem{{TaskKey: "VRN-77", CanMerge: true, Rev: 55}},
-		},
+		mergeList:    ChatMergeList{Project: "vernier", Rev: 55, Ready: []ChatMergeItem{{TaskKey: "VRN-77", CanMerge: true, Rev: 55}}},
 		mergeTaskErr: errors.New("слияние VRN-77 заблокировано: конфликт в api.go"),
 	}
-	bridge := newTestTelegramBridge(t, client, actions, plugins.IngressPolicy{
-		AllowedUsers:         map[string]bool{"42": true},
-		AllowedChannelID:     "42",
-		AllowRemoteDecisions: true,
+	bridge := newTestChatBridgeCustom(t, client, facade, plugins.IngressPolicy{
+		AllowedUsers: map[string]bool{"42": true}, AllowedChannelID: "42", AllowRemoteDecisions: true,
 	}, pluginapi.NotifyRedactionSummary)
 
-	_, err := bridge.PollOnce(ctx)
-	if err != nil {
+	if _, err := bridge.PollOnce(ctx); err != nil {
 		t.Fatalf("PollOnce: %v", err)
 	}
-	replies, _, _ := client.snapshot()
-	if len(replies) != 2 {
-		t.Fatalf("replies = %d, want 2", len(replies))
+	if len(client.replies) != 2 {
+		t.Fatalf("replies = %d, want 2", len(client.replies))
 	}
-	if !strings.Contains(replies[0].Text, "Слияния (A4)") {
-		t.Fatalf("/pending missing A4 section: %s", replies[0].Text)
+	if !strings.Contains(client.replies[0].Text, "Слияния (A4)") {
+		t.Fatalf("/pending missing A4 section: %s", client.replies[0].Text)
 	}
-	rows := extractInlineButtons(t, replies[0].ReplyMarkup)
-	if len(rows) != 2 || rows[0][0].CallbackData != "m:VRN-77:55" || rows[1][0].CallbackData != "m:all" {
-		t.Fatalf("/pending inline merge buttons mismatch: %+v", rows)
+	rows := extractInlineButtons(t, client.replies[0].Buttons)
+	if len(rows) != 2 || rows[0][0].ActionData != "m:VRN-77:55" || rows[1][0].ActionData != "m:all" {
+		t.Fatalf("/pending merge buttons mismatch: %+v", rows)
 	}
-	if !strings.Contains(replies[1].Text, "конфликт в api.go") {
-		t.Fatalf("merge error reply must surface honest Russian diagnostic, got: %q", replies[1].Text)
+	if !strings.Contains(client.replies[1].Text, "конфликт в api.go") {
+		t.Fatalf("merge error reply must surface honest Russian diagnostic, got: %q", client.replies[1].Text)
 	}
 }
 
@@ -332,62 +287,47 @@ func TestTelegramReloadConfirmCancelAsyncFailureAndStartNotification(t *testing.
 	ctx := context.Background()
 
 	notifDone := make(chan struct{})
-	client := &fakeTelegramPluginClient{
-		replyNotifyCh: make(chan int, 8),
-		batches: []fakeTelegramPollBatch{{res: TelegramPollOnceResult{
-			NextOffset: 1210,
-			Events: []TelegramInboundEvent{
-				{Kind: "command", UpdateID: 1201, MessageID: 51, UserID: "42", ChatID: "42", ChatType: "private", Command: "reload"},
-				{Kind: "command", UpdateID: 1202, MessageID: 52, UserID: "42", ChatID: "42", ChatType: "private", Command: "reload_action", Action: "cancel", Text: "cancel"},
-				{Kind: "command", UpdateID: 1203, MessageID: 53, UserID: "42", ChatID: "42", ChatType: "private", Command: "reload_action", Action: "confirm", Text: "confirm"},
-			},
-		}}},
+	client := &chatCmdTestClient{
+		replyNotify: make(chan int, 16),
+		fakeChatPluginClient: fakeChatPluginClient{
+			batches: []fakeChatPollBatch{{res: pluginapi.ChatPollOnceResult{
+				NextCursor: "1210",
+				Events: []pluginapi.ChatInboundEvent{
+					{Kind: pluginapi.ChatEventKindCommand, EventID: "1201", MessageID: "51", UserID: "42", ChannelID: "42", ChannelScope: pluginapi.ChatChannelScopePrivate, Command: "reload"},
+					{Kind: pluginapi.ChatEventKindAction, EventID: "1202", MessageID: "52", ActionEventID: "a1202", ActionData: "rel:cancel", UserID: "42", ChannelID: "42", ChannelScope: pluginapi.ChatChannelScopePrivate},
+					{Kind: pluginapi.ChatEventKindAction, EventID: "1203", MessageID: "53", ActionEventID: "a1203", ActionData: "rel:confirm", UserID: "42", ChannelID: "42", ChannelScope: pluginapi.ChatChannelScopePrivate},
+				},
+			}}},
+		},
 	}
-	actions := &fakeMergeReloadActions{
-		reloadTarget: TelegramReloadTarget{
-			Project:        "vernier",
-			RepoPath:       "/workspace/vernier",
-			Branch:         "main",
-			ShortSHA:       "2b83674",
-			Strategy:       "sync_app",
-			Configured:     true,
-			ActiveRuns:     2,
+	facade := &fakeChatMergeReloadFacade{
+		reloadTarget: ChatReloadTarget{
+			Project: "vernier", RepoPath: "/workspace/vernier", Branch: "main", ShortSHA: "2b83674",
+			Strategy: "sync_app", Configured: true, ActiveRuns: 2,
 			ActiveRunLines: []string{"VRN-1343 R2 (run #2740)", "VRN-1344 R3 (run #2728)"},
 		},
-		reloadStartRes: TelegramReloadResult{Project: "vernier", RepoPath: "/workspace/vernier", Branch: "main", ShortSHA: "2b83674", Strategy: "sync_app"},
-		reloadFailureToFire: &TelegramReloadNotification{
-			Project:  "vernier",
-			Branch:   "main",
-			ShortSHA: "2b83674",
-			Success:  false,
-			Detail:   "go build failed: syntax error",
+		reloadStartRes: ChatReloadResult{Project: "vernier", RepoPath: "/workspace/vernier", Branch: "main", ShortSHA: "2b83674", Strategy: "sync_app"},
+		reloadFailureToFire: &ChatReloadNotification{
+			Project: "vernier", Branch: "main", ShortSHA: "2b83674", Success: false, Detail: "go build failed: syntax error",
 		},
-		pendingNotif: &TelegramReloadNotification{
-			Project:  "vernier",
-			Branch:   "main",
-			ShortSHA: "9a8b7c6",
-			Success:  true,
+		pendingNotif: &ChatReloadNotification{
+			Project: "vernier", Branch: "main", ShortSHA: "9a8b7c6", Success: true,
 		},
 		notifCh: notifDone,
 	}
-	bridge := newTestTelegramBridge(t, client, actions, plugins.IngressPolicy{
-		AllowedUsers:         map[string]bool{"42": true},
-		AllowedChannelID:     "42",
-		AllowRemoteDecisions: true,
+	bridge := newTestChatBridgeCustom(t, client, facade, plugins.IngressPolicy{
+		AllowedUsers: map[string]bool{"42": true}, AllowedChannelID: "42", AllowRemoteDecisions: true,
 	}, pluginapi.NotifyRedactionSummary)
 
-	// Start bridge so ConsumeReloadNotification runs on startup and sends post-restart success message.
 	bridge.Start(ctx)
 	select {
 	case <-notifDone:
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for ConsumeReloadNotification on Start")
 	}
-	// Wait until pollLoop finishes processing the 3 events and async notifications deliver.
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		replies, _, _ := client.snapshot()
-		if len(replies) >= 5 {
+		if len(client.snapshotReplies()) >= 5 {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
@@ -396,9 +336,9 @@ func TestTelegramReloadConfirmCancelAsyncFailureAndStartNotification(t *testing.
 		t.Fatalf("bridge.Stop: %v", err)
 	}
 
-	replies, _, _ := client.snapshot()
+	replies := client.snapshotReplies()
 	if len(replies) < 5 {
-		t.Fatalf("replies = %d, want >= 5 (startup success + /reload confirm + cancel + launch ack + failure tail); got %+v", len(replies), replies)
+		t.Fatalf("replies = %d, want >= 5; got %+v", len(replies), replies)
 	}
 	joined := make([]string, 0, len(replies))
 	for _, r := range replies {
@@ -412,7 +352,7 @@ func TestTelegramReloadConfirmCancelAsyncFailureAndStartNotification(t *testing.
 		"активных запусков: 2",
 		"VRN-1343 R2 (run #2740)",
 		"Перезапуск отменён.",
-		"Запускаю пересборку и перезапуск vernier",
+		"Запускаю пересборку vernier",
 		"Ошибка пересборки",
 		"go build failed: syntax error",
 	} {
@@ -420,16 +360,13 @@ func TestTelegramReloadConfirmCancelAsyncFailureAndStartNotification(t *testing.
 			t.Fatalf("expected %q in replies:\n%s", want, allText)
 		}
 	}
-	// Verify /reload confirmation message included Confirm/Cancel buttons.
 	foundReloadKB := false
 	for _, r := range replies {
-		if kb, ok := r.ReplyMarkup.(*TelegramInlineKeyboardMarkup); ok && kb != nil && len(kb.InlineKeyboard) == 1 && len(kb.InlineKeyboard[0]) == 2 {
-			if kb.InlineKeyboard[0][0].CallbackData == "rel:confirm" && kb.InlineKeyboard[0][1].CallbackData == "rel:cancel" {
-				foundReloadKB = true
-			}
+		if len(r.Buttons) == 1 && len(r.Buttons[0]) == 2 && r.Buttons[0][0].ActionData == "rel:confirm" && r.Buttons[0][1].ActionData == "rel:cancel" {
+			foundReloadKB = true
 		}
 	}
 	if !foundReloadKB {
-		t.Fatalf("missing rel:confirm / rel:cancel inline keyboard in /reload confirmation")
+		t.Fatalf("missing rel:confirm / rel:cancel buttons in /reload confirmation")
 	}
 }

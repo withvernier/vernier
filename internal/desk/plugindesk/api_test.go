@@ -37,7 +37,7 @@ func testPluginsAPIManifest() pluginapi.Manifest {
 func testTelegramManifest() pluginapi.Manifest {
 	return pluginapi.Manifest{
 		ManifestVersion: pluginapi.ManifestVersionV1, ID: DefaultTelegramPluginID, Name: "Vernier Telegram Plugin", Version: "1.0.0",
-		Description: "Telegram bridge auto-start test manifest", Capabilities: []pluginapi.Capability{pluginapi.CapabilityNotifySend, pluginapi.Capability("signal.telegram")},
+		Description: "Telegram bridge auto-start test manifest", Capabilities: []pluginapi.Capability{pluginapi.CapabilityNotifySend, pluginapi.CapabilityChatInteractive},
 		Permissions: pluginapi.Permissions{Network: []string{"api.telegram.org"}, Secrets: []string{"bot_token"}},
 		ConfigSchema: pluginapi.ConfigSchema{Fields: []pluginapi.ConfigField{
 			{Name: "chat_id", Type: pluginapi.FieldTypeString, Required: true},
@@ -353,29 +353,28 @@ func TestPluginsAPILazyInitAndPersistenceAcrossRestart(t *testing.T) {
 }
 func TestPluginsAPITelegramBridgeAutoStartAndStop(t *testing.T) {
 	defer goleak.VerifyNone(t)
-	manifest := testTelegramManifest()
+	manifest, root := testTelegramManifest(), t.TempDir()
 	pluginsDir, _ := setupTestPluginFixtureWithManifest(t, "telegram", DefaultTelegramPluginID, manifest)
-	root := t.TempDir()
 	t.Setenv("VRN_PLUGINS_DIR", pluginsDir)
 	t.Setenv("VRN_MASTER_KEY", "")
 	t.Setenv("VRN_PLUGIN_PINS_FILE", "")
 	t.Setenv("HOME", t.TempDir())
-	actions, replyCh := &fakeTelegramDeskActions{}, make(chan int, 8)
+	facade, replyCh := &chatCmdTestFacade{}, make(chan int, 8)
 	var cleanups atomic.Int32
-	var lastCfg TelegramBridgeConfig
-	factory := func(_ *plugins.Registry, cfg TelegramBridgeConfig) (TelegramPluginClient, func(context.Context) error, error) {
+	var lastCfg ChatBridgeConfig
+	factory := func(_ *plugins.Registry, _ ChatPluginDescriptor, cfg ChatBridgeConfig) (ChatPluginClient, func(context.Context) error, error) {
 		lastCfg = cfg
-		client := &fakeTelegramPluginClient{replyNotifyCh: replyCh, batches: []fakeTelegramPollBatch{{res: TelegramPollOnceResult{
-			NextOffset: 902, Events: []TelegramInboundEvent{{Kind: "command", UpdateID: 901, MessageID: 1, UserID: "86481605", ChatID: "86481605", Command: "status"}},
-		}}}}
+		client := &chatCmdTestClient{replyNotify: replyCh, fakeChatPluginClient: fakeChatPluginClient{batches: []fakeChatPollBatch{{res: pluginapi.ChatPollOnceResult{
+			NextCursor: "902", Events: []pluginapi.ChatInboundEvent{{Kind: pluginapi.ChatEventKindCommand, EventID: "901", MessageID: "1", UserID: "86481605", ChannelID: "86481605", ChannelScope: pluginapi.ChatChannelScopePrivate, Command: "status"}},
+		}}}}}
 		return client, func(context.Context) error { cleanups.Add(1); return nil }, nil
 	}
-	rt, err := OpenRuntime(RuntimeOptions{AuthRoot: root, ProjectID: "proj-tg", OperatorToken: "op-tg", TelegramActions: actions})
+	rt, err := OpenRuntime(RuntimeOptions{AuthRoot: root, ProjectID: "proj-tg", OperatorToken: "op-tg", ChatFacade: facade})
 	if err != nil {
 		t.Fatalf("OpenRuntime: %v", err)
 	}
-	rt.tgPollInterval, rt.tgMaxBackoff = 10*time.Millisecond, 30*time.Millisecond
-	rt.SetTelegramClientFactory(factory)
+	rt.SetChatPollTiming(10*time.Millisecond, 30*time.Millisecond)
+	rt.SetChatClientFactory(factory)
 	h := http.NewServeMux()
 	rt.MountMux(h)
 	if rec := doMuxRequest(h, http.MethodPost, "/api/plugins/"+DefaultTelegramPluginID+"/trust", ""); rec.Code != http.StatusOK {
@@ -387,14 +386,14 @@ func TestPluginsAPITelegramBridgeAutoStartAndStop(t *testing.T) {
 	if rec := doMuxRequest(h, http.MethodPatch, "/api/plugins/"+DefaultTelegramPluginID+"/config", `{"chat_id":"86481605","allowed_user_ids":["86481605"],"allow_remote_decisions":true,"redaction_mode":"metadata_only"}`); rec.Code != http.StatusOK {
 		t.Fatalf("config = %d: %s", rec.Code, rec.Body.String())
 	}
-	if rt.TelegramBridge() != nil {
-		t.Fatal("TelegramBridge must not start before plugin is enabled")
+	if rt.ChatBridgeManager().Bridge(DefaultTelegramPluginID) != nil {
+		t.Fatal("ChatBridge must not start before plugin is enabled")
 	}
 	if rec := doMuxRequest(h, http.MethodPost, "/api/plugins/"+DefaultTelegramPluginID+"/enable", ""); rec.Code != http.StatusOK {
 		t.Fatalf("enable = %d: %s", rec.Code, rec.Body.String())
 	}
-	if rt.TelegramBridge() == nil {
-		t.Fatal("TelegramBridge did not auto-start on enable")
+	if rt.ChatBridgeManager().Bridge(DefaultTelegramPluginID) == nil {
+		t.Fatal("ChatBridge did not auto-start on enable")
 	}
 	if lastCfg.Policy.AllowedChannelID != "86481605" || !lastCfg.Policy.AllowRemoteDecisions || lastCfg.RedactionMode != pluginapi.NotifyRedactionMetadataOnly {
 		t.Fatalf("unexpected auto-start config: %+v", lastCfg)
@@ -402,13 +401,13 @@ func TestPluginsAPITelegramBridgeAutoStartAndStop(t *testing.T) {
 	select {
 	case <-replyCh:
 	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for auto-started TelegramBridge to process inbound status")
+		t.Fatal("timed out waiting for auto-started ChatBridge to process inbound status")
 	}
 	if rec := doMuxRequest(h, http.MethodPost, "/api/plugins/"+DefaultTelegramPluginID+"/disable", ""); rec.Code != http.StatusOK {
 		t.Fatalf("disable = %d: %s", rec.Code, rec.Body.String())
 	}
-	if rt.TelegramBridge() != nil || cleanups.Load() != 1 {
-		t.Fatalf("disable did not stop bridge cleanly: bridge=%v cleanups=%d", rt.TelegramBridge(), cleanups.Load())
+	if rt.ChatBridgeManager().Bridge(DefaultTelegramPluginID) != nil || cleanups.Load() != 1 {
+		t.Fatalf("disable did not stop bridge cleanly: bridge=%v cleanups=%d", rt.ChatBridgeManager().Bridge(DefaultTelegramPluginID), cleanups.Load())
 	}
 	if rec := doMuxRequest(h, http.MethodPost, "/api/plugins/"+DefaultTelegramPluginID+"/enable", ""); rec.Code != http.StatusOK {
 		t.Fatalf("re-enable = %d: %s", rec.Code, rec.Body.String())
@@ -416,18 +415,18 @@ func TestPluginsAPITelegramBridgeAutoStartAndStop(t *testing.T) {
 	if err := rt.Close(context.Background()); err != nil {
 		t.Fatalf("rt.Close: %v", err)
 	}
-	if rt.TelegramBridge() != nil || cleanups.Load() != 2 {
-		t.Fatalf("Close did not stop bridge cleanly: bridge=%v cleanups=%d", rt.TelegramBridge(), cleanups.Load())
+	if rt.ChatBridgeManager().Bridge(DefaultTelegramPluginID) != nil || cleanups.Load() != 2 {
+		t.Fatalf("Close did not stop bridge cleanly: bridge=%v cleanups=%d", rt.ChatBridgeManager().Bridge(DefaultTelegramPluginID), cleanups.Load())
 	}
 	rt2, err := OpenRuntime(RuntimeOptions{AuthRoot: root, ProjectID: "proj-tg", OperatorToken: "op-tg"})
 	if err != nil {
 		t.Fatalf("OpenRuntime rt2: %v", err)
 	}
-	rt2.tgPollInterval, rt2.tgMaxBackoff = 10*time.Millisecond, 30*time.Millisecond
-	rt2.SetTelegramClientFactory(factory)
-	rt2.SetTelegramActions(actions)
-	if rt2.TelegramBridge() == nil {
-		t.Fatal("TelegramBridge did not auto-start from persisted enabled state")
+	rt2.SetChatPollTiming(10*time.Millisecond, 30*time.Millisecond)
+	rt2.SetChatClientFactory(factory)
+	rt2.SetChatFacade(facade)
+	if rt2.ChatBridgeManager().Bridge(DefaultTelegramPluginID) == nil {
+		t.Fatal("ChatBridge did not auto-start from persisted enabled state")
 	}
 	if err := rt2.Close(context.Background()); err != nil {
 		t.Fatalf("rt2.Close: %v", err)

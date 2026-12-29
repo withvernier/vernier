@@ -111,8 +111,8 @@ func (f *fakeDecideDB) QueryRow(_ context.Context, query string, _ ...any) pgx.R
 	}
 }
 
-func newTestTelegramDecideBridge(db *fakeDecideDB, applyFn func(ctx context.Context, reviewID, rev int64, action, reason string) error, cardFn func(ctx context.Context, cardID int64, decision string) (string, error)) *TelegramDeskBridge {
-	return NewTelegramDeskBridge(TelegramDeskDeps{
+func newTestTelegramDecideBridge(db *fakeDecideDB, applyFn func(ctx context.Context, reviewID, rev int64, action, reason string) error, cardFn func(ctx context.Context, cardID int64, decision string) (string, error)) *ChatDeskBridge {
+	return NewChatDeskBridge(ChatDeskDeps{
 		Queries:               func() (*dbgen.Queries, error) { return dbgen.New(db), nil },
 		ApplyDecision:         applyFn,
 		DecideActionCard:      cardFn,
@@ -487,8 +487,8 @@ func TestTelegramDeskBridgeGetShiftStatusPendingCount(t *testing.T) {
 		{ID: 106, Number: 1306, Part: "R1"},
 	}
 
-	newBridge := func(db *fakeShiftStatusDB, mode string) *TelegramDeskBridge {
-		return NewTelegramDeskBridge(TelegramDeskDeps{
+	newBridge := func(db *fakeShiftStatusDB, mode string) *ChatDeskBridge {
+		return NewChatDeskBridge(ChatDeskDeps{
 			Queries:            func() (*dbgen.Queries, error) { return dbgen.New(db), nil },
 			GetCoordinatorMode: func(context.Context) (string, error) { return mode, nil },
 		})
