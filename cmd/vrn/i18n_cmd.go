@@ -31,3 +31,16 @@ func (c *I18nCmd) Run(env *ctxRunEnv) error {
 	fmt.Fprintln(env.out, i18n.T(env.locale, "cli.i18n.catalog_keys", "count", len(keys)))
 	return nil
 }
+
+// localizeCLIError formats err as a boundary-safe localized message using the
+// active environment locale (VRN_LANG / LC_ALL / LC_MESSAGES / LANG).
+func localizeCLIError(err error) string {
+	return i18n.LocalizeError(i18n.FromEnv(), err)
+}
+
+// localizeCLIErrorForLocale formats err for loc via the shared ADR-0068 i18n
+// error contract (catalog lookup by errx.Code with optional Params, fallback to
+// errx.Public or errx.Kind, and fail-closed for KindInternal/unclassified errors).
+func localizeCLIErrorForLocale(loc i18n.Locale, err error) string {
+	return i18n.LocalizeError(loc, err)
+}
