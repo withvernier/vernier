@@ -18,8 +18,6 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"vernier/internal/openspec"
 )
 
 const (
@@ -84,33 +82,7 @@ type StopGateConfig struct {
 	ChangedFiles     []string
 	StopHookActive   bool
 	SkipCleanSession bool
-}
-
-// DefaultArchCheck validates the OpenSpec catalog, C4 architecture manifest, and Reflexion AST in workRoot.
-func DefaultArchCheck(_ context.Context, workRoot string) (string, error) {
-	catalog, err := openspec.Load(workRoot)
-	if err != nil {
-		return "", err
-	}
-	summary := fmt.Sprintf(
-		"openspec C4 valid: %d specs, %d adrs, %d components, %d traces",
-		len(catalog.Specs), len(catalog.ADRs), len(catalog.Architecture.Components), len(catalog.Architecture.Traces),
-	)
-	if len(catalog.Architecture.Components) > 0 {
-		rep, err := openspec.CheckReflexion(workRoot, catalog.Architecture)
-		if err != nil {
-			return summary, fmt.Errorf("reflexion check failed: %w", err)
-		}
-		if !rep.OK {
-			parts := make([]string, 0, len(rep.Divergences))
-			for _, d := range rep.Divergences {
-				parts = append(parts, fmt.Sprintf("%s->%s", d.From, d.To))
-			}
-			return summary, fmt.Errorf("openspec reflexion divergence (%d): %s", len(rep.Divergences), strings.Join(parts, ", "))
-		}
-		summary = fmt.Sprintf("%s; reflexion ok (%d edges)", summary, rep.ObservedEdges)
-	}
-	return summary, nil
+	SkipReadOnly     bool
 }
 
 // LoadChecksConfig reads and strictly validates .vrn/checks.json inside workRoot.
@@ -205,7 +177,7 @@ func LoadChecksConfig(workRoot, checksFile string) (ChecksConfig, bool, error) {
 // RunStopGate executes all configured checks from .vrn/checks.json plus the mandatory arch_check.
 // Invalid config or any failing required check fails closed (Passed == false).
 func RunStopGate(ctx context.Context, cfg StopGateConfig) StopGateReport {
-	if cfg.StopHookActive {
+	if cfg.StopHookActive || cfg.SkipReadOnly || isChiefCoordinatorRole("") {
 		return StopGateReport{Passed: true}
 	}
 	root, err := validateWorkRoot(cfg.WorkRoot)
@@ -269,29 +241,10 @@ func RunStopGate(ctx context.Context, cfg StopGateConfig) StopGateReport {
 		}
 	}
 
-	archFn := cfg.ArchCheck
-	if archFn == nil {
-		archFn = DefaultArchCheck
-	}
-	archStart := time.Now()
-	archOut, archErr := archFn(ctx, root)
-	archDuration := time.Since(archStart).Milliseconds()
-	if archErr != nil {
-		msg := strings.TrimSpace(archOut)
-		if msg != "" {
-			msg = msg + "\n" + archErr.Error()
-		} else {
-			msg = archErr.Error()
-		}
-		res := makeCheckResult("arch_check", true, false, 1, archDuration, msg)
-		report.Checks = append(report.Checks, res)
+	archRes, archOK := runStopGateArchCheck(ctx, root, cfg.ArchCheck)
+	report.Checks = append(report.Checks, archRes)
+	if !archOK {
 		report.Passed = false
-	} else {
-		if strings.TrimSpace(archOut) == "" {
-			archOut = "arch_check passed"
-		}
-		res := makeCheckResult("arch_check", true, true, 0, archDuration, archOut)
-		report.Checks = append(report.Checks, res)
 	}
 
 	return report

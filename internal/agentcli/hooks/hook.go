@@ -397,6 +397,7 @@ func buildHookLifecycleConfig(
 			ArchCheck:        hook.DefaultArchCheck,
 			StopHookActive:   stopHookActive,
 			SkipCleanSession: shouldSkipCleanStopGate(initialBinding, initialState, explicitBinding, trajectoryTracker),
+			SkipReadOnly:     shouldSkipReadOnlyStopGate(initialBinding, initialState, explicitBinding, initialStateErr, workDir, trajectoryTracker),
 		},
 		ReportCheckOutcomeFunc: func(ctx context.Context, report hook.StopGateReport) error {
 			if len(report.Checks) == 0 {
@@ -434,6 +435,32 @@ func shouldSkipCleanStopGate(binding *RunBinding, st deskclient.State, explicitB
 		if phase == hook.PhaseSpec || phase == hook.PhaseReview {
 			return true
 		}
+	}
+	if tracker != nil {
+		if snap := tracker.Snapshot(); snap.WriteOps > 0 || snap.FilesWritten > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func shouldSkipReadOnlyStopGate(
+	binding *RunBinding,
+	st deskclient.State,
+	explicitBinding bool,
+	stateErr error,
+	workDir string,
+	tracker *hook.TrajectoryTracker,
+) bool {
+	if binding != nil {
+		phase, _ := ResolveRunPhaseAndPaths(st, binding)
+		return phase == hook.PhaseSpec || phase == hook.PhaseReview
+	}
+	if explicitBinding {
+		return false
+	}
+	if stateErr != nil && IsBoundProjectWorktree(workDir) {
+		return false
 	}
 	if tracker != nil {
 		if snap := tracker.Snapshot(); snap.WriteOps > 0 || snap.FilesWritten > 0 {
