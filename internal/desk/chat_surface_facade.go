@@ -574,7 +574,7 @@ func pushChatActionCards(ctx context.Context, a *App, cards []coordination.Coord
 	}
 	for _, c := range cards {
 		if c.ID > 0 && c.Status == "pending" && !strings.EqualFold(strings.TrimSpace(c.Confidentiality), "private") {
-			_ = rt.ChatBridgeManager().NotifyActionCardAll(ctx, plugindesk.ChatActionCard{ID: c.ID, Kind: c.Kind, RiskLevel: c.RiskLevel, TaskKey: c.TaskKey, Part: c.PartKey, Title: c.Title, Summary: c.Summary, Confidentiality: c.Confidentiality}, "live")
+			deliverChatActionCard(ctx, rt.ChatBridgeManager(), c)
 		}
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
 
@@ -418,4 +420,53 @@ func wakeChiefForWatchedTask(a *App, taskKey string, ev coordination.StreamEvent
 		Severity:    "high",
 		Private:     false,
 	})
+}
+
+const maxChatCardLogErrRunes = 240
+
+func deliverChatActionCard(ctx context.Context, mgr *plugindesk.ChatBridgeManager, c coordination.CoordinatorActionCardView) {
+	if mgr == nil {
+		return
+	}
+	err := mgr.NotifyActionCardAll(ctx, plugindesk.ChatActionCard{
+		ID:              c.ID,
+		Kind:            c.Kind,
+		RiskLevel:       c.RiskLevel,
+		TaskKey:         c.TaskKey,
+		Part:            c.PartKey,
+		Title:           c.Title,
+		Summary:         c.Summary,
+		Confidentiality: c.Confidentiality,
+	}, "live")
+	if err != nil {
+		slog.Warn("chat surface: action card delivery failed",
+			"card_id", c.ID,
+			"kind", sanitizeChatLogField(c.Kind, 64),
+			"task_key", sanitizeChatLogField(c.TaskKey, 64),
+			"error", sanitizeChatDeliveryErr(ctx, err),
+		)
+	}
+}
+
+func sanitizeChatLogField(raw string, maxRunes int) string {
+	clean, _ := plugins.SanitizeEgressText(raw)
+	clean = strings.Join(strings.Fields(clean), " ")
+	if maxRunes > 0 && utf8.RuneCountInString(clean) > maxRunes {
+		return string([]rune(clean)[:maxRunes-1]) + "…"
+	}
+	return clean
+}
+
+func sanitizeChatDeliveryErr(ctx context.Context, err error) string {
+	if err == nil {
+		return ""
+	}
+	clean := sanitizeChatLogField(err.Error(), maxChatCardLogErrRunes)
+	if clean == "" {
+		return "delivery error"
+	}
+	if hasSecret, _, sErr := security.HasSecrets(ctx, clean); sErr != nil || hasSecret {
+		return "[REDACTED: secret filtered]"
+	}
+	return clean
 }

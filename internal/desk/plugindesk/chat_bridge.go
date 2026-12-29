@@ -32,7 +32,6 @@ const (
 var (
 	chatTypingPeriod = 4 * time.Second
 	chatStreamPeriod = 1200 * time.Millisecond
-	chatRiskTable    = map[string][2]string{"critical": {"P0", "high"}, "high": {"P1", "high"}, "medium": {"P1", "medium"}, "low": {"P2", "low"}}
 )
 
 type (
@@ -273,25 +272,11 @@ func (b *ChatBridge) Notify(ctx context.Context, ev pluginapi.NotifyEvent, confi
 	if !private {
 		b.cacheQuestionOptionsFromEvent(ev)
 	}
-	_, err := b.dispatcher.Dispatch(ctx, plugins.NotifyEnvelope{Event: b.prepareNotifyEvent(ev, c), Visibility: plugins.NotifyVisibility(c), Private: private, Channel: b.policy.AllowedChannelID})
+	res, err := b.dispatcher.Dispatch(ctx, plugins.NotifyEnvelope{Event: b.prepareNotifyEvent(ev, c), Visibility: plugins.NotifyVisibility(c), Private: private, Channel: b.policy.AllowedChannelID})
+	if !private {
+		b.logNotifyDispatchOutcome(ev, res, err)
+	}
 	return err
-}
-func (b *ChatBridge) NotifyActionCard(ctx context.Context, card ChatActionCard, dedupeSuffix string) error {
-	if b == nil || card.ID <= 0 || chatIsConfidentialityPrivate(card.Confidentiality) {
-		return nil
-	}
-	attrs := map[string]string{"gate_level": "CARD", "chat_type": string(pluginapi.ChatChannelScopePrivate), "review_id": fmt.Sprintf("card:%d", card.ID)}
-	if kind := chatSanitizeSingleLine(card.Kind, 64); kind != "" {
-		attrs["card_kind"] = kind
-	}
-	ri := chatRiskTable[strings.ToLower(strings.TrimSpace(card.RiskLevel))]
-	suffix, ref, title := strings.TrimSpace(dedupeSuffix), chatFormatTaskRef(card.TaskKey, card.Part), chatSanitizeSingleLine(cmp.Or(card.Title, card.Summary), 140)
-	return b.Notify(ctx, pluginapi.NotifyEvent{
-		SchemaVersion: pluginapi.NotifySchemaVersion, Kind: pluginapi.NotifyEventDecisionBlocked, Priority: cmp.Or(pluginapi.NotifyPriority(ri[0]), pluginapi.NotifyPriorityP2), RiskLevel: pluginapi.NotifyRiskLevel(ri[1]),
-		RedactionMode: b.redactionMode, TaskKey: strings.TrimSpace(card.TaskKey), OccurredAt: b.now().UTC(), Summary: strings.TrimSpace(card.Summary), Attributes: attrs,
-		DedupeKey: fmt.Sprintf("card:%d", card.ID) + map[bool]string{true: ":" + suffix}[suffix != ""],
-		Title:     map[bool]string{true: fmt.Sprintf("[Карточка #%d] %s — %s", card.ID, ref, title), false: strings.TrimSpace(fmt.Sprintf("[Карточка #%d] %s", card.ID, cmp.Or(title, ref)))}[ref != "" && title != ""],
-	}, string(plugins.NotifyVisibilityPublic))
 }
 func (b *ChatBridge) SetDeveloperMode(ctx context.Context, enabled bool) error {
 	if b == nil {
