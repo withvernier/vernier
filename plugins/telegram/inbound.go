@@ -238,6 +238,9 @@ func (r *InboundRouter) routeCallback(ctx context.Context, updateID int64, cb *C
 	if ev, handled, err := r.routeDeveloperCallback(ctx, updateID, cb, chatID, userID); handled {
 		return ev, err
 	}
+	if ev, handled, err := r.routeCloseCallback(ctx, updateID, cb, chatID, userID); handled {
+		return ev, err
+	}
 	reviewID, rev, action, ok := parseDecisionCallback(cb.Data)
 	if !ok {
 		return nil, nil
@@ -298,6 +301,9 @@ func (r *InboundRouter) routeMessage(ctx context.Context, updateID int64, msg *M
 	}
 	replyToID := replyToMessageID(msg)
 	if ev := parseSlashCommand(updateID, msg.MessageID, userID, chatID, text, r.taskKeyRe); ev != nil {
+		if ev.Command == CloseCommandName && !r.allowCloseSlash(ctx, chatID, msg.MessageID, msg.Chat.Type) {
+			return nil
+		}
 		ev.ChatType, ev.ReplyToMessageID = msg.Chat.Type, replyToID
 		return ev
 	}

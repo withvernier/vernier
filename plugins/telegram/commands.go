@@ -56,7 +56,7 @@ func DefaultBotCommands() []BotCommand {
 		{Command: "status", Description: "Статус смены и активных задач"}, {Command: "pending", Description: "Ожидающие решения и вопросы"},
 		WaveBotCommand(), MergeBotCommand(), ReloadBotCommand(), DeveloperBotCommand(),
 		{Command: "task", Description: "Создать задачу: /task <описание>"}, {Command: "watch", Description: "Подписаться на задачу: /watch [TASK-N]"},
-		{Command: "unwatch", Description: "Отписаться от задачи: /unwatch TASK-N"}, {Command: "stop", Description: "Остановить задачу: /stop TASK-N"},
+		{Command: "unwatch", Description: "Отписаться от задачи: /unwatch TASK-N"}, {Command: "stop", Description: "Остановить задачу: /stop TASK-N"}, CloseBotCommand(),
 		{Command: "pause", Description: "Приостановить автозапуск новых задач"}, {Command: "resume", Description: "Возобновить работу смены"},
 		{Command: "help", Description: "Список команд и справка"},
 	}
@@ -346,6 +346,8 @@ func parseSlashCommand(updateID, msgID int64, userID, chatID, text string, custo
 		return parseMergeReloadSlash(ev, cmd, arg)
 	case "/developer":
 		return parseDeveloperSlash(ev, arg)
+	case "/close":
+		return parseCloseSlash(ev, arg, keyRe)
 	}
 	return nil
 }

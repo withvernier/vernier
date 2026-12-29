@@ -91,7 +91,7 @@ func TestOnInitializeRegistersSetMyCommandsBestEffort(t *testing.T) {
 	mustTestPlugin(t, okSrv.URL, map[string]any{"chat_id": testChatID, "allowed_user_ids": []string{testUserID}})
 	var got []BotCommand
 	withMu(&mu, func() { got = append([]BotCommand(nil), registered...) })
-	want := []string{"status", "pending", "wave", "merge", "reload", "developer", "task", "watch", "unwatch", "stop", "pause", "resume", "help"}
+	want := []string{"status", "pending", "wave", "merge", "reload", "developer", "task", "watch", "unwatch", "stop", "close", "pause", "resume", "help"}
 	if len(got) != len(want) {
 		t.Fatalf("registered %d commands (%+v), want %d", len(got), got, len(want))
 	}
