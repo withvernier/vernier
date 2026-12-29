@@ -15,7 +15,7 @@ const MaxUsageErrorBytes = 400
 var SubcommandUsage = map[string]string{
 	"brief":       "vrn agent brief [-ready] [-compact] [-holder AGENT]",
 	"check-write": "vrn agent check-write VRN-N -run ID -part R1 (-path PATH ... | -all)",
-	"evaluate":    `vrn agent evaluate -ref HEAD -cmd "..." [-scenario NAME] [-timeout 2m]`,
+	"evaluate":    `vrn agent evaluate -ref HEAD -cmd "..." [-scenario NAME] [-timeout 5m]`,
 	"test-guard":  "vrn agent test-guard [-base SHA] [-head SHA | -worktree] [-dir PATH]",
 	"start":       "vrn agent start VRN-N -rev N -part R1 [-holder AGENT]",
 	"stop":        "vrn agent stop VRN-N -rev N -run ID [-holder AGENT]",

@@ -10,15 +10,20 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
 
 const (
-	heavyGoPackageTestFileThreshold = 15
-	heavyGoTargetedTimeout          = "120s"
-	heavyGoFullTimeout              = "180s"
-	maxTargetedASTTestTerms         = 20
+	heavyGoPackageTestFileThreshold      = 15
+	heavyGoTargetedTimeout               = "120s"
+	heavyGoFullTimeout                   = "180s"
+	maxTargetedASTTestTerms              = 20
+	defaultPromptEvaluateTimeout         = "5m"
+	defaultPromptEvaluateTimeoutDuration = 5 * time.Minute
+	promptEvaluateTimeoutHeadroom        = 30 * time.Second
+	maxPromptEvaluateTimeout             = 1 * time.Hour
 )
 
 var goTestFlagsWithValue = map[string]struct{}{
@@ -114,16 +119,29 @@ func isHeavyGoTestCmd(worktreePath, testCmd string) bool {
 }
 
 func optimizeHeavyGoCommands(in PromptInput, testCmd string) (string, string) {
-	if strings.TrimSpace(in.TestCmd) != "" || !isHeavyGoTestCmd(in.WorktreePath, testCmd) {
+	if strings.TrimSpace(in.TestCmd) != "" {
+		return testCmd, testCmd
+	}
+	reqEvalCmd := resolveRequiredChecksEvalCmd(in.RequiredChecks)
+	if !isHeavyGoTestCmd(in.WorktreePath, testCmd) {
+		if reqEvalCmd != "" {
+			return testCmd, reqEvalCmd
+		}
 		return testCmd, testCmd
 	}
 	goSeg, rest, ok := splitLeadingGoTestSegment(testCmd)
 	pkgs := extractGoTestPackages(goSeg)
 	if !ok || len(pkgs) == 0 {
+		if reqEvalCmd != "" {
+			return testCmd, reqEvalCmd
+		}
 		return testCmd, testCmd
 	}
 	pkgArgs := strings.Join(pkgs, " ")
 	localCmd := "go vet " + pkgArgs
+	if reqEvalCmd != "" {
+		return localCmd + rest, reqEvalCmd
+	}
 	if testFiles, isolated := collectFeatureIsolatedGoTestFiles(pkgs, in.AllowedPaths); isolated {
 		if pattern := deriveHeavyGoTestRunPattern(in.WorktreePath, testFiles); pattern != "" {
 			return localCmd + rest, fmt.Sprintf("go vet %s && go test -race -timeout %s -run '%s' %s",
@@ -131,6 +149,133 @@ func optimizeHeavyGoCommands(in PromptInput, testCmd string) (string, string) {
 		}
 	}
 	return localCmd + rest, fmt.Sprintf("go test -race -timeout %s %s", heavyGoFullTimeout, pkgArgs) + rest
+}
+
+func resolveRequiredChecksEvalCmd(requiredChecks []string) string {
+	var cmds []string
+	seen := make(map[string]struct{}, len(requiredChecks))
+	for _, raw := range requiredChecks {
+		cmd := normalizeRequiredCheckCmd(raw)
+		if !isExecutableRequiredCheck(cmd) {
+			continue
+		}
+		if _, dup := seen[cmd]; dup {
+			continue
+		}
+		seen[cmd] = struct{}{}
+		cmds = append(cmds, cmd)
+	}
+	if len(cmds) == 0 {
+		return ""
+	}
+	if len(cmds) == 1 {
+		return cmds[0]
+	}
+	for i, cmd := range cmds {
+		if strings.HasPrefix(cmd, "cd ") {
+			cmds[i] = "(" + cmd + ")"
+		}
+	}
+	return strings.Join(cmds, " && ")
+}
+
+func normalizeRequiredCheckCmd(raw string) string {
+	s := sanitizeInline(raw)
+	if len(s) >= 2 && strings.HasPrefix(s, "`") && strings.HasSuffix(s, "`") && strings.Count(s, "`") == 2 {
+		s = strings.TrimSpace(s[1 : len(s)-1])
+	}
+	return s
+}
+
+func isExecutableRequiredCheck(cmd string) bool {
+	if cmd == "" || strings.Contains(cmd, "vrn agent evaluate") {
+		return false
+	}
+	check := strings.TrimSpace(cmd)
+	if strings.HasPrefix(check, "(") && strings.HasSuffix(check, ")") {
+		check = strings.TrimSpace(check[1 : len(check)-1])
+	}
+	if strings.HasPrefix(check, "cd ") {
+		idx := strings.Index(check, " && ")
+		if idx < 0 {
+			return false
+		}
+		check = strings.TrimSpace(check[idx+len(" && "):])
+	}
+	return hasKnownCheckCmdPrefix(check)
+}
+
+func hasKnownCheckCmdPrefix(cmd string) bool {
+	for _, exact := range []string{
+		"go test", "go vet", "bun test", "npm test",
+		"pytest", "cargo test", "swift test",
+		"./gradlew test", "gradle test", "mvn test",
+	} {
+		if cmd == exact || strings.HasPrefix(cmd, exact+" ") {
+			return true
+		}
+	}
+	for _, prefix := range []string{
+		"make ", "bun run ", "npm run ", "./gradlew ", "gradle ", "mvn ", "vrn ", "./node_modules/.bin/",
+	} {
+		if strings.HasPrefix(cmd, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func resolvePromptEvaluateTimeout(testCmd string) string {
+	cmdTimeout := extractMaxPromptCmdTimeout(testCmd)
+	if cmdTimeout <= defaultPromptEvaluateTimeoutDuration {
+		return defaultPromptEvaluateTimeout
+	}
+	extended := min(cmdTimeout+promptEvaluateTimeoutHeadroom, maxPromptEvaluateTimeout)
+	if extended%time.Minute == 0 {
+		return fmt.Sprintf("%dm", extended/time.Minute)
+	}
+	return extended.String()
+}
+
+func extractMaxPromptCmdTimeout(cmd string) time.Duration {
+	var best time.Duration
+	fields := strings.Fields(cmd)
+	for i := 0; i < len(fields); i++ {
+		tok := strings.Trim(fields[i], `"'`+";&|()")
+		switch {
+		case tok == "-timeout" || tok == "--timeout":
+			if i+1 < len(fields) {
+				if d, ok := parsePromptTimeoutToken(fields[i+1]); ok {
+					best = max(best, d)
+					i++
+				}
+			}
+		case strings.HasPrefix(tok, "-timeout="):
+			if d, ok := parsePromptTimeoutToken(strings.TrimPrefix(tok, "-timeout=")); ok {
+				best = max(best, d)
+			}
+		case strings.HasPrefix(tok, "--timeout="):
+			if d, ok := parsePromptTimeoutToken(strings.TrimPrefix(tok, "--timeout=")); ok {
+				best = max(best, d)
+			}
+		}
+	}
+	return best
+}
+
+func parsePromptTimeoutToken(raw string) (time.Duration, bool) {
+	cleaned := strings.TrimLeft(raw, `"'(`)
+	if idx := strings.IndexAny(cleaned, `"'`+";&|)"); idx >= 0 {
+		cleaned = cleaned[:idx]
+	}
+	if cleaned == "" {
+		return 0, false
+	}
+	d, err := time.ParseDuration(cleaned)
+	if err != nil || d <= 0 {
+		return 0, false
+	}
+	return d, true
 }
 
 func normalizeGoPkgDir(pkg string) string {
