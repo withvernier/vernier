@@ -3,11 +3,14 @@ package coord
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
+	"syscall"
 	"time"
 
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/pgops"
 )
 
@@ -33,6 +36,24 @@ func IsStartWorkRunPathConflict(err error) bool {
 		strings.Contains(msg, "занята активным запуском") ||
 		strings.Contains(msg, "уже заняты") ||
 		strings.Contains(msg, "пересечение с ")
+}
+
+// preLaunchStatus classifies a pre-launch failure into a terminal dispatch status.
+// Transient scheduling/path/revision conflicts and disk exhaustion (ENOSPC) are
+// recorded as stopped so they do not burn part_retry_cap, while launch timeouts,
+// cancellations, and real CLI/environment failures remain failed.
+func preLaunchStatus(cause error) string {
+	if cause == nil {
+		return coordinator.DispatchFailed
+	}
+	if errors.Is(cause, context.DeadlineExceeded) || errors.Is(cause, context.Canceled) {
+		return coordinator.DispatchFailed
+	}
+	if errors.Is(cause, deskkit.Stale) || IsStartWorkRunPathConflict(cause) ||
+		errors.Is(cause, syscall.ENOSPC) || strings.Contains(strings.ToLower(cause.Error()), "no space left on device") {
+		return coordinator.DispatchStopped
+	}
+	return coordinator.DispatchFailed
 }
 
 // CleanupFastFailure preserves resumed worktrees and any local changes.

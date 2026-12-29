@@ -332,15 +332,7 @@ func (c *Engine) Refresh(ctx context.Context, triggerKind string, _ int64) (Coor
 	if c.app.DB == nil {
 		return CoordinatorStatusResponse{}, errors.New("база данных не инициализирована")
 	}
-	out, err := c.refreshLocked(ctx, triggerKind)
-	if err != nil || out.skipped {
-		return CoordinatorStatusResponse{}, err
-	}
-	launchPendingDispatches(ctx, out.dispatcher, dbgen.New(c.app.DB), out.launches)
-	if out.changed {
-		c.app.PublishEvent(StreamEvent{Rev: out.rev, Kind: "coordinator", Private: true})
-	}
-	return c.status(ctx, out.active, true)
+	return c.refreshWith(ctx, dbgen.New(c.app.DB), triggerKind, c.refreshLocked)
 }
 
 func (c *Engine) Status(ctx context.Context) (CoordinatorStatusResponse, error) {
