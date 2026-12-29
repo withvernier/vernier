@@ -26,10 +26,20 @@ import {
   type RAGSourcesResponse,
   type RAGTrust,
 } from "@/api/desk/rag";
+import type { PluginInfo } from "@/api/desk/plugins";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
+import {
+  fetchEnabledSourcePlugins,
+  filterEnabledSourcePlugins,
+  ingestRAGPlugin,
+  KnowledgeRAGPluginSync,
+  type RAGPluginIngestPayload,
+  type RAGPluginIngestResponse,
+  SOURCE_PROVIDE_CAPABILITY,
+} from "@/features/desk/knowledge-rag-plugin-sync";
 import { RAGAddSourceForm } from "@/features/desk/knowledge-unified-dropzone";
 import { RAG_AUTHORITY_META, RAGSearchHitCard, formatRAGScore } from "@/features/desk/rag-search-hit-card";
 import { cn } from "@/lib/cn";
@@ -41,6 +51,8 @@ export type {
   RAGCreateSourcePayload,
   RAGEmbedderStatus,
   RAGLlamaModelStatus,
+  RAGPluginIngestPayload,
+  RAGPluginIngestResponse,
   RAGPullModelResponse,
   RAGReadResponse,
   RAGReindexResponse,
@@ -51,9 +63,16 @@ export type {
   RAGSourcesResponse,
   RAGTrust,
 };
+export {
+  fetchEnabledSourcePlugins,
+  filterEnabledSourcePlugins,
+  ingestRAGPlugin,
+  KnowledgeRAGPluginSync,
+  SOURCE_PROVIDE_CAPABILITY,
+};
 export interface KnowledgeRAGInitialState {
   available?: boolean; sources?: RAGSource[]; embedder?: RAGEmbedderStatus; runtime?: RAGRuntimeStatus; addFormOpen?: boolean;
-  searchQuery?: string; searchResult?: RAGSearchResponse | null; activePreview?: RAGReadResponse | null;
+  plugins?: PluginInfo[]; searchQuery?: string; searchResult?: RAGSearchResponse | null; activePreview?: RAGReadResponse | null;
 }
 export interface KnowledgeRAGSectionProps {
   isLive?: boolean;
@@ -326,7 +345,7 @@ function useRAGSourcesState(isLive: boolean, initialState?: KnowledgeRAGInitialS
     }
   };
 
-  return { available, loading, sources, embedder, runtime, addFormOpen, setAddFormOpen, busyKey, submitting, pulling, addSource, reindex, removeSource, pullModel };
+  return { available, loading, sources, embedder, runtime, addFormOpen, setAddFormOpen, busyKey, submitting, pulling, reload, addSource, reindex, removeSource, pullModel };
 }
 
 function useRAGSearchState(initialState?: KnowledgeRAGInitialState) {
@@ -513,6 +532,9 @@ export function KnowledgeRAGSection({
             )}
             {effectiveCanManage && (
               <RAGAddSourceForm open={src.addFormOpen} submitting={src.submitting} onSubmit={src.addSource} onCancel={() => src.setAddFormOpen(false)} />
+            )}
+            {effectiveCanManage && (
+              <KnowledgeRAGPluginSync isLive={isLive} canManage={effectiveCanManage} initialPlugins={initialState?.plugins} onSynced={() => src.reload()} />
             )}
             {effectiveCanManage && ingest}
             <section className="space-y-2">
