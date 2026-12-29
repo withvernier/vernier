@@ -406,7 +406,7 @@ func checkVersion(a *App, ctx context.Context, tx pgx.Tx) error {
 		}
 	}
 	if key != a.project {
-		return errors.New("каталог привязан к другому проекту или режиму. Проверьте -data, -project, -repo и -branch")
+		return ErrDataDirProjectMismatch
 	}
 	v, err := q.GetDeskSchemaVersion(ctx)
 	if err != nil {

@@ -98,7 +98,7 @@ func EvaluateCandidate(ctx context.Context, c Candidate, r gitcheck.Repository, 
 	}
 	d, err := r.CheckCandidate(ctx, c.Branch, c.SHA, accepted, submitting)
 	if err != nil {
-		return d, deskkit.Problem(c.Part + ": " + err.Error())
+		return d, deskkit.BadRequest(c.Part+": "+err.Error(), err)
 	}
 	// Both start and submit may share generated outputs when a valid
 	// derived_paths policy is pinned to the target commit. Fail closed
@@ -123,7 +123,7 @@ func EvaluateCandidate(ctx context.Context, c Candidate, r gitcheck.Repository, 
 		}
 		outside, err := r.PendingOutside(ctx, p.sha, d.TargetSHA, c.SHA)
 		if err != nil {
-			return d, deskkit.Problem(fmt.Sprintf("%s: VRN-%d %s (%.7s): %s", c.Part, p.number, p.part, p.sha, err))
+			return d, deskkit.BadRequest(fmt.Sprintf("%s: VRN-%d %s (%.7s): %s", c.Part, p.number, p.part, p.sha, err), err)
 		}
 		if !outside {
 			continue

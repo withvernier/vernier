@@ -88,7 +88,7 @@ func BuildScheduleContextForOrigin(ctx context.Context, origin string, s deskcli
 			branch, _ := checkout["branch"].(string)
 			head, _ := checkout["head"].(string)
 			if branch == "" || head == "" {
-				return "", "", errors.New("требуется локальная ветка с коммитом")
+				return "", "", schedule.ErrLocalBranchCommitRequired
 			}
 			return branch, head, nil
 		},

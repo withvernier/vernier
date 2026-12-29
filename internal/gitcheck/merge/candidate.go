@@ -38,7 +38,7 @@ func (r Engine) CheckCandidate(ctx context.Context, branch, tip string, accepted
 		return d, fmt.Errorf("конфликт с %s (%.7s): %s. Сверьте изменения до сдачи", r.Branch, d.TargetSHA, strings.Join(d.Conflicts, ", "))
 	}
 	if !r.StillCurrent(ctx, d) {
-		return d, errors.New("вершины веток изменились. Повторите проверку")
+		return d, ErrBranchHeadsChanged
 	}
 	return d, nil
 }

@@ -2,7 +2,6 @@ package schedule
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -201,7 +200,7 @@ func (g *pendingGroup) probe(ctx context.Context, s Snapshot, t Task, workingCop
 	} else {
 		branch = t.Branch
 		if r.Path == "" {
-			err = errors.New("не найден локальный путь репозитория")
+			err = ErrMissingRepoPath
 		} else {
 			head, err = r.Head(ctx, t.Branch)
 		}
@@ -209,7 +208,7 @@ func (g *pendingGroup) probe(ctx context.Context, s Snapshot, t Task, workingCop
 	var d gitcheck.Divergence
 	if err == nil {
 		if branch == "" || head == "" {
-			err = errors.New("требуется локальная ветка с коммитом")
+			err = ErrLocalBranchCommitRequired
 		} else {
 			d, err = r.CheckCandidate(ctx, branch, head, g.accepted, false)
 		}
@@ -227,7 +226,7 @@ func (g *pendingGroup) probe(ctx context.Context, s Snapshot, t Task, workingCop
 			return false, e
 		}
 		if !r.StillCurrent(ctx, d) {
-			return false, errors.New("ветки изменились во время проверки")
+			return false, ErrBranchesChanged
 		}
 		cache[sha] = outside
 		return outside, nil

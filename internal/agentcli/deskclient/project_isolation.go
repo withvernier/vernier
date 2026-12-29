@@ -25,10 +25,6 @@ const (
 	HeaderProjectID = "X-VRN-Project-ID"
 )
 
-// ErrProjectIsolationMismatch indicates that the contacted vrn-desk server serves
-// a different git repository than the caller's current working directory.
-var ErrProjectIsolationMismatch = errors.New("ошибка изоляции проектов")
-
 // RuntimePortRecord is the local discovery wire format. Older publishers only
 // populate the path, hash, port and PID.
 type RuntimePortRecord struct {
@@ -231,15 +227,14 @@ func (s localSelector) choose(matches []RuntimePortRecord) (RuntimePortRecord, e
 	}
 	if len(matches) > 1 {
 		var msg strings.Builder
-		msg.WriteString("ambiguous Desk target, specify --project, --repo or --port")
 		for _, rec := range matches {
 			fmt.Fprintf(&msg, "\nproject_name=%q project_slug=%q repo_full_name=%q repo=%q port=%d",
 				rec.ProjectName, rec.ProjectSlug, rec.RepoFullName, rec.Repo, rec.Port)
 		}
-		return RuntimePortRecord{}, errors.New(msg.String())
+		return RuntimePortRecord{}, fmt.Errorf("%w%s", ErrAmbiguousDeskTarget, msg.String())
 	}
 	if s.project != "" || s.repo != "" {
-		return RuntimePortRecord{}, fmt.Errorf("no live Desk matches --project=%q --repo=%q", s.project, s.repo)
+		return RuntimePortRecord{}, fmt.Errorf("%w --project=%q --repo=%q", ErrNoMatchingDesk, s.project, s.repo)
 	}
 	return RuntimePortRecord{}, nil
 }
@@ -272,13 +267,7 @@ func (lookup PortLookup) ResolveLocalClientPort(port int) (int, bool) {
 }
 
 func IsConnectionRefused(err error) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, syscall.ECONNREFUSED) {
-		return true
-	}
-	return strings.Contains(strings.ToLower(err.Error()), "connection refused")
+	return errors.Is(err, syscall.ECONNREFUSED)
 }
 
 func (lookup PortLookup) ReResolveLiveClientPort(cwd, currentOrigin string) (int, bool) {
