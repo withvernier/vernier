@@ -28,7 +28,7 @@ var (
 	chatWaveParValRe  = regexp.MustCompile(`^[1-9][0-9]?$`)
 	chatWaveBudValRe  = regexp.MustCompile(`^(0|[1-9][0-9]{0,2})$`)
 	chatDevTargetRe   = regexp.MustCompile(`^[A-Za-z0-9._-]{1,48}$`)
-	chatActionRoutes  = [][3]string{{chatActionPrefixQuestion, "", chatCmdAnswerQuestion}, {chatActionPrefixCard, chatCmdDecideCard, chatCmdDecideCard}, {chatActionPrefixWave, chatCmdWaveAction, chatCmdWaveAction}, {chatActionPrefixMerge, chatCmdMergeAction, chatCmdMergeAction}, {chatActionPrefixReload, chatCmdReloadAction, chatCmdReloadAction}, {chatActionPrefixDeveloper, chatCmdDeveloperAction, chatCmdDeveloperAction}}
+	chatActionRoutes  = [][3]string{{chatActionPrefixQuestion, "", chatCmdAnswerQuestion}, {chatActionPrefixCard, chatCmdDecideCard, chatCmdDecideCard}, {chatActionPrefixProposal, chatCmdDecideProposal, chatCmdDecideProposal}, {chatActionPrefixWave, chatCmdWaveAction, chatCmdWaveAction}, {chatActionPrefixMerge, chatCmdMergeAction, chatCmdMergeAction}, {chatActionPrefixReload, chatCmdReloadAction, chatCmdReloadAction}, {chatActionPrefixDeveloper, chatCmdDeveloperAction, chatCmdDeveloperAction}}
 )
 
 type chatEventCtxKey struct{}
@@ -266,29 +266,13 @@ func (b *ChatBridge) handleCommand(ctx context.Context, cmd pluginapi.IngressCom
 		chatSetReply(ctx, ChatSemanticMessage{Text: fmt.Sprintf("Ответьте на это сообщение с причиной возврата для review #%d (rev %d).", cmd.ReviewID, cmd.Rev), Format: pluginapi.ChatFormatPlain, AwaitingInputKind: chatAwaitingReturnReason})
 	case chatCmdDecideCard:
 		return chatCaptureReply(ctx, pluginapi.ChatFormatPlain, "", func() (string, error) { return b.handleDecideCardCommand(ctx, cmd) })
+	case chatCmdDecideProposal:
+		return chatCaptureReply(ctx, pluginapi.ChatFormatPlain, "", func() (string, error) { return b.handleDecideProposalCommand(ctx, cmd) })
 	case chatCmdAnswerQuestion:
 		return chatCaptureReply(ctx, pluginapi.ChatFormatPlain, "", func() (string, error) { return b.handleAnswerQuestionCallback(ctx, cmd) })
 	default:
 		return fmt.Errorf("chat bridge: unsupported command %q", cmd.Action)
 	}
-	return nil
-}
-func (b *ChatBridge) handlePendingCommand(ctx context.Context, cmd pluginapi.IngressCommand) error {
-	cards, cErr := b.facade.ListPendingCards(ctx)
-	items, iErr := b.facade.ListPending(ctx)
-	cUnsup, iUnsup := errors.Is(cErr, ErrChatActionUnsupported), errors.Is(iErr, ErrChatActionUnsupported)
-	if (cErr != nil && !cUnsup) || (iErr != nil && !iUnsup) {
-		return cmp.Or(cErr, iErr)
-	} else if cUnsup && iUnsup {
-		return errors.New("список ожидающих решений недоступен")
-	}
-	var btns [][]pluginapi.ChatButton
-	if a4, _, _, _, _ := chatPartitionPublicPending(items, chatMaxPendingA1Items); len(a4) > 0 && b.canRemoteDecide(pluginapi.ChatChannelScope(cmd.ChatType)) {
-		if list, err := b.facade.ListMerges(ctx); err == nil && len(list.Ready) > 0 {
-			btns = BuildChatMergeButtons(list.Ready, list.Rev)
-		}
-	}
-	chatSetMD(ctx, FormatChatPendingMarkdown(cards, items, b.redactionMode), btns)
 	return nil
 }
 func (b *ChatBridge) handleWatchCmd(cmd pluginapi.IngressCommand, unwatch bool) (string, error) {
@@ -545,6 +529,9 @@ func chatDecisionKeysForInbound(ev pluginapi.ChatInboundEvent, cmd pluginapi.Ing
 	}
 	if qid, _, ok := chatParseQuestionAction(ev.ActionData); cmd.Kind == pluginapi.IngressKindCommand && cmd.Action == chatCmdAnswerQuestion && ok {
 		return chatActionPrefixQuestion + qid, chatActionPrefixQuestion + qid
+	}
+	if pk := chatProposalDecisionKey(ev, cmd); pk != "" {
+		return pk, pk
 	}
 	return "", ""
 }
