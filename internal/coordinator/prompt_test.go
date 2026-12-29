@@ -74,7 +74,7 @@ func TestBuildDispatchPromptIncludesTaskMetadataAndCommands(t *testing.T) {
 		"PreToolUse",
 		"vrn agent check-write VRN-347 -run 368 -part R1 -path internal/coordinator/runner.go -path internal/desk/coordinator_supervisor.go -path internal/desk/new_helper.go",
 		"go test -race ./internal/coordinator ./internal/desk && vrn agent arch check -reflexion -strict && vrn agent arch check -erosion -base main && vrn agent test-guard -worktree",
-		`EV=$(vrn agent evaluate -ref HEAD -scenario 'Watchdog marks stalled' -scenario 'Claude hook supported' -cmd 'go test -race ./internal/coordinator ./internal/desk' | jq -c '.evidence')`,
+		`EV=$(vrn agent evaluate -ref HEAD -timeout 5m -scenario 'Watchdog marks stalled' -scenario 'Claude hook supported' -cmd 'go test -race ./internal/coordinator ./internal/desk' | jq -c '.evidence')`,
 		`NEXT=$(vrn agent next VRN-347) && REV=$(printf '%s' "$NEXT" | jq -er '.rev | select(type == "number" and . > 0)') && ` +
 			`printf '%s' "$EV" | vrn agent submit VRN-347 -rev "$REV" -part R1 -run 368 -sha "$(git rev-parse HEAD)" -evidence - -body <SUMMARY>`,
 		"Do not read SKILL.md or references/*",
@@ -104,7 +104,7 @@ func TestBuildDispatchPromptWithoutRunIDOrPaths(t *testing.T) {
 		"vrn agent context VRN-396 --part R1 --tier l0",
 		"vrn agent check-write VRN-396 -part R1 -path <PATH1> -path <PATH2>",
 		"go test -race ./... && vrn agent arch check -reflexion -strict && vrn agent arch check -erosion -base main && vrn agent test-guard -worktree",
-		`EV=$(vrn agent evaluate -ref HEAD -scenario 'VRN-396 R1 verification' -cmd 'go test -race ./...' | jq -c '[.scenario_evidence]')`,
+		`EV=$(vrn agent evaluate -ref HEAD -timeout 5m -scenario 'VRN-396 R1 verification' -cmd 'go test -race ./...' | jq -c '[.scenario_evidence]')`,
 		`NEXT=$(vrn agent next VRN-396) && REV=$(printf '%s' "$NEXT" | jq -er '.rev | select(type == "number" and . > 0)') && ` +
 			`printf '%s' "$EV" | vrn agent submit VRN-396 -rev "$REV" -part R1 -sha "$(git rev-parse HEAD)" -evidence - -body <SUMMARY>`,
 	} {
@@ -224,7 +224,7 @@ func TestBuildResumePromptWithAndWithoutProviderSession(t *testing.T) {
 		"PreToolUse",
 		"vrn agent check-write VRN-375 -run 405 -part R1 -path internal/coordinator/runner.go",
 		"go test -race ./internal/coordinator && vrn agent arch check -reflexion -strict && vrn agent arch check -erosion -base main && vrn agent test-guard -worktree",
-		`EV=$(vrn agent evaluate -ref HEAD -scenario 'BuildResumeCommandArgs works' -cmd 'go test -race ./internal/coordinator' | jq -c '[.scenario_evidence]')`,
+		`EV=$(vrn agent evaluate -ref HEAD -timeout 5m -scenario 'BuildResumeCommandArgs works' -cmd 'go test -race ./internal/coordinator' | jq -c '[.scenario_evidence]')`,
 		wantSubmit,
 		"Do not re-read SKILL.md or references/*",
 	} {
@@ -259,7 +259,7 @@ func TestBuildResumePromptWithAndWithoutProviderSession(t *testing.T) {
 		"exit status 1",
 		"vrn agent context VRN-375 --part R1 --tier l0",
 		"vrn agent check-write VRN-375 -run 405 -part R1 -path internal/coordinator/runner.go",
-		`EV=$(vrn agent evaluate -ref HEAD -scenario 'BuildResumeCommandArgs works' -cmd 'go test -race ./internal/coordinator' | jq -c '[.scenario_evidence]')`,
+		`EV=$(vrn agent evaluate -ref HEAD -timeout 5m -scenario 'BuildResumeCommandArgs works' -cmd 'go test -race ./internal/coordinator' | jq -c '[.scenario_evidence]')`,
 		wantSubmit,
 		"Do not read SKILL.md or references/*",
 	} {

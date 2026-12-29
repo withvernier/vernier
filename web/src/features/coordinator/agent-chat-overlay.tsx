@@ -1,16 +1,19 @@
-import {
-  ChevronDown, History, Inbox, ListChecks, Maximize2, MessageSquare, Minimize2, Minus, Plus,
-} from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import * as React from "react";
 import { AgentChatComposer } from "@/components/ui/agent-chat-composer";
 import { Button } from "@/components/ui/button";
-import { OverlayHeader } from "@/components/ui/overlay-shell";
-import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { type MessageKey, useT } from "@/lib/i18n";
 import { ScrollFade } from "@/lib/use-scroll-fade";
-import { AgentChatHeaderMeta } from "./agent-chat-context-health";
-import { AgentChatMessageItem, buildChatTimeline } from "./agent-chat-message";
+import {
+  AgentChatArchiveBanner,
+  AgentChatHeaderBar,
+} from "./agent-chat-header-bar";
+import {
+  AgentChatMessageItem,
+  buildChatTimeline,
+  parseOperatorMessage,
+} from "./agent-chat-message";
 import { ChatSessionsRail } from "./agent-chat-sessions-rail";
 import {
   type ControlLevel, type CoordinatorAutonomyOverrideRequest,
@@ -198,7 +201,7 @@ function useAgentChatController(p: ViewProps) {
     const fallbackSessionId = viewedSession?.id ?? p.selectedSessionId ?? activeSession?.id ?? null;
     for (const entry of p.chatEntries) {
       if (entry.role !== "operator") continue;
-      const text = entry.text?.trim();
+      const text = parseOperatorMessage(entry.text ?? "").text.trim();
       if (!text) continue;
       const sid = entry.turn?.session_id ?? fallbackSessionId;
       if (sid && !cache.has(sid)) cache.set(sid, text);
@@ -321,65 +324,6 @@ function ChatComposerToolbar({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
   );
 }
 
-function AgentChatHeader({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
-  const tr = useT();
-  const layoutLabel = ctl.chatLayout === "drawer" ? tr("coordinator.chatExpandLayout") : tr("coordinator.chatCollapseLayout");
-  return (
-    <OverlayHeader
-      icon={<MessageSquare className="size-4 text-foreground" />}
-      title={tr("nav.chatAgent")}
-      meta={
-        <AgentChatHeaderMeta
-          session={ctl.viewedSession} settings={p.chiefStatus?.settings}
-          selectedSessionId={p.selectedSessionId} isViewingHistory={ctl.isViewingHistory}
-          isRunning={ctl.isRunning} enabled={p.enabled} disabled={ctl.isBusy}
-          onResetSession={ctl.startNewSession}
-        />
-      }
-      actions={
-        <>
-          <Button variant={ctl.sessionsOpen ? "secondary" : "ghost"} size="xs" aria-pressed={ctl.sessionsOpen} aria-label={tr("coordinator.chatSessionsTitle")} data-agent-chat-toggle-sessions="true" onClick={() => { ctl.setIntakeOpen(false); ctl.setSessionsOpen((v) => !v); }}>
-            <History className="size-3" />
-            <span className="hidden sm:inline">{tr("coordinator.chatSessionsTitle")}</span>
-            {p.sessions.length > 0 && <span className="font-mono text-[10px] text-muted-foreground">{p.sessions.length}</span>}
-          </Button>
-          {!ctl.sessionsOpen && (
-            <Tooltip content={tr("coordinator.chatNewSession")}>
-              <Button variant="ghost" size="icon-sm" disabled={!p.enabled || ctl.isBusy} aria-label={tr("coordinator.chatNewSession")} data-agent-chat-new-session="true" onClick={ctl.startNewSession} className="size-7 rounded-lg">
-                <Plus className="size-3.5" />
-              </Button>
-            </Tooltip>
-          )}
-          <Button variant={ctl.onlyCards ? "secondary" : "ghost"} size="xs" aria-pressed={ctl.onlyCards} aria-label={ctl.onlyCards ? tr("coordinator.chatOnlyDecisions") : tr("coordinator.chatDecisions")} data-agent-chat-cards-filter="true" onClick={() => { ctl.setIntakeOpen(false); ctl.setOnlyCards((v) => !v); }}>
-            <ListChecks className="size-3" />
-            <span className="hidden sm:inline">{ctl.onlyCards ? tr("coordinator.chatOnlyDecisions") : tr("coordinator.chatDecisions")}</span>
-            {ctl.pendingCardsCount > 0 && <span className="font-mono text-[10px] text-info-fg">{ctl.pendingCardsCount}</span>}
-          </Button>
-          {p.enabled && p.onEnqueueIntake && (
-            <Button variant={ctl.showIntake ? "secondary" : "ghost"} size="xs" aria-pressed={ctl.showIntake} aria-label={tr("coordinator.tabIntake")} data-agent-chat-toggle-intake="true" onClick={() => ctl.setIntakeOpen((open) => !open)}>
-              <Inbox className="size-3" />
-              <span className="hidden sm:inline">{tr("coordinator.tabIntake")}</span>
-            </Button>
-          )}
-          <Tooltip content={layoutLabel}>
-            <Button variant="ghost" size="icon-sm" aria-pressed={ctl.chatLayout === "expanded"} aria-label={layoutLabel} data-chat-layout-toggle="true" onClick={ctl.toggleChatLayout} className="size-7 rounded-lg">
-              {ctl.chatLayout === "drawer" ? <Maximize2 className="size-3.5" /> : <Minimize2 className="size-3.5" />}
-            </Button>
-          </Tooltip>
-          {p.onMinimize && (
-            <Tooltip content={tr("common.collapse")}>
-              <Button variant="ghost" size="icon-sm" aria-label={tr("common.collapse")} data-chat-minimize="true" onClick={p.onMinimize} className="size-7 rounded-lg">
-                <Minus className="size-3.5" />
-              </Button>
-            </Tooltip>
-          )}
-        </>
-      }
-      onClose={p.onClose}
-    />
-  );
-}
-
 function AgentChatTimelineFeed({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
   const tr = useT();
   if (ctl.timeline.length === 0 && !ctl.isRunning) return <ChatEmptyState p={p} ctl={ctl} />;
@@ -413,7 +357,7 @@ function AgentChatTimelineFeed({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
           <div
             key={item.key}
             data-agent-chat-standalone-card={item.card.id}
-            className="min-w-0 max-w-full"
+            className="min-w-0 max-w-full shrink-0 desk-flow-enter motion-reduce:animate-none"
           >
             <ChatActionCardMessage
               card={item.card} stateDigest={p.cardsStateDigest} expiredReason={p.expiredCardIds?.[item.card.id]}
@@ -446,13 +390,13 @@ function AgentChatMainColumn({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
         />
       )}
       {ctl.isViewingHistory && (
-        <div className="shrink-0 flex items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle/45 px-5 py-1.5 text-[11.5px] text-muted-foreground">
-          <span>{tr("coordinator.chatViewingArchive", { id: p.selectedSessionId ?? 0 })}</span>
-          <Button variant="outline" size="xs" onClick={() => p.onSelectSession(null)}>{tr("coordinator.chatBackToActive")}</Button>
-        </div>
+        <AgentChatArchiveBanner
+          selectedSessionId={p.selectedSessionId}
+          onBackToActive={() => p.onSelectSession(null)}
+        />
       )}
-      <div ref={ctl.scrollFadeRef} onScroll={ctl.handleScroll} data-agent-chat-scroll="true" className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden no-scrollbar px-4 sm:px-6 py-4">
-        <div className="mx-auto flex w-full min-w-0 max-w-[820px] flex-col gap-3.5">
+      <div ref={ctl.scrollFadeRef} onScroll={ctl.handleScroll} data-agent-chat-scroll="true" className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden no-scrollbar px-4 sm:px-6 pt-8 pb-6">
+        <div className="mx-auto flex w-full min-w-0 max-w-[820px] flex-col gap-4">
           {ctl.viewedSession?.compaction_summary && (
             <div className="min-w-0 rounded-xl border border-border-subtle bg-surface px-3.5 py-2 text-[11.5px] text-muted-foreground break-words [overflow-wrap:anywhere]">
               <span className="font-medium text-foreground-secondary">{tr("coordinator.chiefContextSummary")}</span>
@@ -507,7 +451,7 @@ export function AgentChatOverlayView(p: ViewProps) {
       data-chat-layout={ctl.chatLayout}
       onClick={(e) => e.stopPropagation()}
       className={cn(
-        "flex h-full w-full flex-col overflow-hidden transition-[max-width] duration-200",
+        "flex h-full w-full flex-col overflow-hidden transition-[max-width,opacity,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
         isStageHosted
           ? "w-full"
           : ctl.chatLayout === "drawer"
@@ -515,9 +459,31 @@ export function AgentChatOverlayView(p: ViewProps) {
             : cn("mx-auto", ctl.sessionsOpen ? "max-w-[1220px]" : "max-w-[1040px]"),
       )}
     >
-      <AgentChatHeader p={p} ctl={ctl} />
+      <AgentChatHeaderBar
+        viewedSession={ctl.viewedSession}
+        chiefSettings={p.chiefStatus?.settings}
+        selectedSessionId={p.selectedSessionId}
+        sessionsCount={p.sessions.length}
+        sessionsOpen={ctl.sessionsOpen}
+        onToggleSessions={() => { ctl.setIntakeOpen(false); ctl.setSessionsOpen((v) => !v); }}
+        onlyCards={ctl.onlyCards}
+        onToggleOnlyCards={() => { ctl.setIntakeOpen(false); ctl.setOnlyCards((v) => !v); }}
+        pendingCardsCount={ctl.pendingCardsCount}
+        showIntake={ctl.showIntake}
+        canShowIntake={Boolean(p.enabled && p.onEnqueueIntake)}
+        onToggleIntake={() => ctl.setIntakeOpen((open) => !open)}
+        chatLayout={ctl.chatLayout}
+        onToggleChatLayout={ctl.toggleChatLayout}
+        isViewingHistory={ctl.isViewingHistory}
+        isRunning={ctl.isRunning}
+        isBusy={ctl.isBusy}
+        enabled={p.enabled}
+        onStartNewSession={ctl.startNewSession}
+        onMinimize={p.onMinimize}
+        onClose={p.onClose}
+      />
       {ctl.showIntake && p.onEnqueueIntake && (
-        <ScrollFade className="min-h-0 flex-1 overflow-y-auto bg-canvas/25 p-4 sm:p-5">
+        <ScrollFade className="min-h-0 flex-1 overflow-y-auto bg-canvas/25 p-4 sm:p-5 desk-flow-enter motion-reduce:animate-none">
           <CoordinatorIntakePanel
             jobs={p.intakeJobs ?? []}
             enabled={p.enabled}
@@ -532,15 +498,20 @@ export function AgentChatOverlayView(p: ViewProps) {
         !ctl.showIntake && "flex",
       )}>
         {ctl.sessionsOpen && (
-          <ChatSessionsRail
-            sessions={p.sessions}
-            activeSessionId={ctl.activeSession?.id ?? null}
-            selectedSessionId={p.selectedSessionId}
-            sessionTitles={ctl.sessionTitles}
-            onSelectSession={p.onSelectSession}
-            onNewSession={ctl.startNewSession}
-            newSessionDisabled={!p.enabled || ctl.isBusy}
-          />
+          <div
+            data-agent-chat-sessions-panel="true"
+            className="shrink-0 desk-flow-enter motion-reduce:animate-none lg:flex"
+          >
+            <ChatSessionsRail
+              sessions={p.sessions}
+              activeSessionId={ctl.activeSession?.id ?? null}
+              selectedSessionId={p.selectedSessionId}
+              sessionTitles={ctl.sessionTitles}
+              onSelectSession={p.onSelectSession}
+              onNewSession={ctl.startNewSession}
+              newSessionDisabled={!p.enabled || ctl.isBusy}
+            />
+          </div>
         )}
         <AgentChatMainColumn p={p} ctl={ctl} />
       </div>

@@ -32,6 +32,25 @@ export type ChatTimelineItem =
 
 const parseTs = (iso?: string) => (iso ? Date.parse(iso) : Number.NaN);
 const EMPTY_CARDS: CoordinatorActionCardView[] = [];
+const DEVELOPER_MODE_PREFIX_RE =
+  /^\s*\[(?:Режим разработчика\s*\/\s*Developer Mode|Режим разработчика|Developer Mode)(?:\s*:\s*([^\]]*))?\]\s*/i;
+
+export interface ParsedOperatorMessage {
+  text: string;
+  developerMode: boolean;
+  developerHint: string | null;
+}
+
+export function parseOperatorMessage(raw: string): ParsedOperatorMessage {
+  if (!raw) return { text: "", developerMode: false, developerHint: null };
+  const match = raw.match(DEVELOPER_MODE_PREFIX_RE);
+  if (!match) {
+    return { text: raw, developerMode: false, developerHint: null };
+  }
+  const developerHint = match[1]?.trim() || null;
+  const text = raw.slice(match[0].length);
+  return { text, developerMode: true, developerHint };
+}
 
 export function buildChatTimeline(
   chatEntries: ChiefChatEntry[],
@@ -258,7 +277,7 @@ function ChiefTurnMessageCard({
 }
 
 const CONTENT_VISIBILITY_CLS =
-  "[content-visibility:auto] [contain-intrinsic-size:auto_120px]";
+  "shrink-0 [content-visibility:auto] [contain-intrinsic-size:auto_120px] desk-flow-enter motion-reduce:animate-none";
 
 function AgentChatMessageItemInner(p: AgentChatMessageItemProps) {
   const tr = useT();
@@ -280,22 +299,37 @@ function AgentChatMessageItemInner(p: AgentChatMessageItemProps) {
   }
 
   if (entry.role === "operator") {
+    const parsed = parseOperatorMessage(entry.text);
     return (
       <div
         data-agent-chat-entry="operator"
+        data-agent-chat-dev-mode={parsed.developerMode ? "true" : undefined}
         className={`flex justify-end pt-1 ${CONTENT_VISIBILITY_CLS}`}
       >
-        <div className="max-w-[84%] sm:max-w-[76%] rounded-2xl rounded-br-md border border-border-subtle/90 bg-surface-subtle/75 px-4 py-3 space-y-1.5">
+        <div className="max-w-[84%] sm:max-w-[76%] rounded-2xl rounded-br-md border border-border-subtle/90 bg-surface-subtle/75 px-4 py-3 space-y-1.5 transition-colors duration-150 motion-reduce:transition-none">
           <div className="flex items-center justify-between gap-3 text-[10.5px] text-muted-foreground">
             <span className="inline-flex items-center gap-1.5 font-medium text-foreground-secondary">
               <User className="size-3 opacity-80" aria-hidden="true" />
               {tr("coordinator.roleYou")}
+              {parsed.developerMode && (
+                <Badge
+                  variant="info"
+                  mono
+                  data-agent-chat-dev-badge="true"
+                  title={parsed.developerHint ?? "Developer Mode"}
+                  className="h-4 px-1.5 py-0 text-[9.5px] font-medium"
+                >
+                  Dev
+                </Badge>
+              )}
             </span>
             {timeStr && <span className="font-mono tabular-nums opacity-80">{timeStr}</span>}
           </div>
-          <p className="whitespace-pre-wrap text-[13.5px] leading-[1.6] text-foreground [overflow-wrap:anywhere]">
-            {entry.text}
-          </p>
+          {parsed.text && (
+            <p className="whitespace-pre-wrap text-[13.5px] leading-[1.6] text-foreground [overflow-wrap:anywhere]">
+              {parsed.text}
+            </p>
+          )}
         </div>
       </div>
     );

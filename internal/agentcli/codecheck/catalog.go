@@ -249,6 +249,9 @@ func RunArchCheck(opts ArchCheckOptions) (object, error) {
 		return runArchCheckReflexion(opts)
 	}
 	if !opts.Erosion {
+		if out, skipped, err := skipArchCheckIfNoOpenSpec(opts.Dir, "catalog"); err != nil || skipped {
+			return out, err
+		}
 		catalog, failPayload, err := loadCatalogOrRemediation(opts.Dir, "", "ok")
 		if err != nil {
 			return failPayload, err
@@ -275,6 +278,9 @@ func runArchCheckRequestTrace(opts ArchCheckOptions, rt archRequestTraceFlags) (
 }
 
 func runArchCheckReflexion(opts ArchCheckOptions) (object, error) {
+	if out, skipped, err := skipArchCheckIfNoOpenSpec(opts.Dir, "reflexion"); err != nil || skipped {
+		return out, err
+	}
 	catalog, failPayload, err := loadCatalogOrRemediation(opts.Dir, "", "ok")
 	if err != nil {
 		return failPayload, err

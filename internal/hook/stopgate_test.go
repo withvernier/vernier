@@ -332,3 +332,103 @@ func TestRepoChecksJSONValid(t *testing.T) {
 		t.Fatalf("expected go-vet with when_changed in .vrn/checks.json, got %+v", cfg.Checks)
 	}
 }
+
+func TestStopGateSkipsArchCheckWhenNoOpenSpec(t *testing.T) {
+	root := t.TempDir()
+	summary, err := DefaultArchCheck(context.Background(), root)
+	if err != nil || summary != ArchCheckSkippedNoOpenSpec {
+		t.Fatalf("DefaultArchCheck(no openspec) = (%q, %v), want (%q, nil)", summary, err, ArchCheckSkippedNoOpenSpec)
+	}
+
+	rep := RunStopGate(context.Background(), StopGateConfig{WorkRoot: root})
+	if !rep.Passed || len(rep.Checks) != 1 {
+		t.Fatalf("expected passed stop-gate with skipped arch_check, got %+v", rep)
+	}
+	chk := rep.Checks[0]
+	if chk.ID != "arch_check" || !chk.Passed || !chk.Skipped || chk.OutputExcerpt != ArchCheckSkippedNoOpenSpec {
+		t.Fatalf("unexpected skipped arch_check result: %+v", chk)
+	}
+
+	// Failing required project check still fails closed even when openspec/ is absent.
+	if err := os.MkdirAll(filepath.Join(root, ".vrn"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".vrn", "checks.json"), []byte(`{"checks":[{"id":"unit","argv":["sh","-c","exit 2"],"required":true}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	failRep := RunStopGate(context.Background(), StopGateConfig{WorkRoot: root})
+	if failRep.Passed || len(failRep.Checks) != 2 || failRep.Checks[0].Passed || !failRep.Checks[1].Skipped {
+		t.Fatalf("expected unit failure with skipped arch_check, got %+v", failRep)
+	}
+}
+
+func TestStopGateOpenSpecFailClosedOnBrokenSymlinkAndRealRepo(t *testing.T) {
+	// 1. Present but broken openspec/ fails closed.
+	broken := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(broken, "openspec"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rep := RunStopGate(context.Background(), StopGateConfig{WorkRoot: broken})
+	if rep.Passed || len(rep.Checks) != 1 || rep.Checks[0].ID != "arch_check" || rep.Checks[0].Passed || rep.Checks[0].Skipped {
+		t.Fatalf("expected fail-closed arch_check for broken openspec/, got %+v", rep)
+	}
+
+	// 2. Symlink openspec fails closed.
+	symRoot := t.TempDir()
+	if err := os.Symlink(t.TempDir(), filepath.Join(symRoot, "openspec")); err == nil {
+		symRep := RunStopGate(context.Background(), StopGateConfig{WorkRoot: symRoot})
+		if symRep.Passed || len(symRep.Checks) != 1 || symRep.Checks[0].Passed || symRep.Checks[0].Skipped {
+			t.Fatalf("expected fail-closed arch_check for symlink openspec, got %+v", symRep)
+		}
+	}
+
+	// 3. Regular file openspec fails closed.
+	fileRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(fileRoot, "openspec"), []byte("file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fileRep := RunStopGate(context.Background(), StopGateConfig{WorkRoot: fileRoot})
+	if fileRep.Passed || len(fileRep.Checks) != 1 || fileRep.Checks[0].Passed || fileRep.Checks[0].Skipped {
+		t.Fatalf("expected fail-closed arch_check for file openspec, got %+v", fileRep)
+	}
+
+	// 4. Real Vernier repository runs full C4 + Reflexion (not skipped).
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary, err := DefaultArchCheck(context.Background(), repoRoot)
+	if err != nil || strings.HasPrefix(summary, "skipped:") || !strings.Contains(summary, "reflexion ok") {
+		t.Fatalf("expected real Vernier repo DefaultArchCheck reflexion ok, got summary=%q err=%v", summary, err)
+	}
+}
+
+func TestStopGateSkipReadOnlyDoesNotRunArchCheck(t *testing.T) {
+	root := initStopGateGitRepo(t)
+	if err := os.WriteFile(filepath.Join(root, "main.go"), []byte("package main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archCalled := false
+	archFail := func(context.Context, string) (string, error) {
+		archCalled = true
+		return "", errors.New("arch_check must not run in read-only planning")
+	}
+
+	rep := RunStopGate(context.Background(), StopGateConfig{
+		WorkRoot:     root,
+		ArchCheck:    archFail,
+		SkipReadOnly: true,
+	})
+	if !rep.Passed || len(rep.Checks) != 0 || archCalled {
+		t.Fatalf("expected SkipReadOnly to skip checks and arch_check, got rep=%+v archCalled=%v", rep, archCalled)
+	}
+
+	t.Setenv(EnvCoordinatorRole, CoordinatorRoleChief)
+	chiefRep := RunStopGate(context.Background(), StopGateConfig{
+		WorkRoot:  root,
+		ArchCheck: archFail,
+	})
+	if !chiefRep.Passed || len(chiefRep.Checks) != 0 || archCalled {
+		t.Fatalf("expected chief role to skip stop-gate checks, got rep=%+v archCalled=%v", chiefRep, archCalled)
+	}
+}

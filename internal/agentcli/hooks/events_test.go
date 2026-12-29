@@ -2,6 +2,7 @@ package hooks
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -21,12 +22,18 @@ import (
 )
 
 type subdirPreToolMock struct {
-	mu           sync.Mutex
-	repoHash     string
-	allowedPaths []string
-	lastPaths    []string
-	bindingCalls int
-	checkCalls   int
+	mu                       sync.Mutex
+	repoHash, phase, verdict string
+	noBinding                bool
+	allowedPaths, lastPaths  []string
+	bindingCalls, checkCalls int
+}
+
+func (s *subdirPreToolMock) setAllowed(p ...string) { s.mu.Lock(); s.allowedPaths = p; s.mu.Unlock() }
+func (s *subdirPreToolMock) setStop(noBind bool, phase, verdict string) {
+	s.mu.Lock()
+	s.noBinding, s.phase, s.verdict = noBind, phase, verdict
+	s.mu.Unlock()
 }
 
 func newSubdirPreToolServer(t *testing.T, root string, state *subdirPreToolMock) *httptest.Server {
@@ -40,15 +47,17 @@ func newSubdirPreToolServer(t *testing.T, root string, state *subdirPreToolMock)
 		switch r.URL.Path {
 		case "/api/hook/binding":
 			state.bindingCalls++
+			if state.noBinding {
+				_ = json.NewEncoder(w).Encode(map[string]any{"rev": 3, "project": "demo", "repo_root": root, "bindings": []any{}})
+				return
+			}
 			item := map[string]any{
 				"run_id": 55, "task_id": "task-55", "task_key": "VRN-55", "task_number": 55,
-				"part": "R1", "plan": 1, "phase": "implement", "verdict": "approve", "part_state": "missing",
+				"part": "R1", "plan": 1, "phase": cmp.Or(state.phase, "implement"), "verdict": cmp.Or(state.verdict, "approve"), "part_state": "missing",
 				"allowed_paths": state.allowedPaths, "worktree_path": root,
 				"branch": "feat/vrn-55", "base_sha": strings.Repeat("a", 40), "holder": "worker-55",
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"rev": 3, "project": "demo", "repo_root": root, "binding": item, "bindings": []any{item},
-			})
+			_ = json.NewEncoder(w).Encode(map[string]any{"rev": 3, "project": "demo", "repo_root": root, "binding": item, "bindings": []any{item}})
 		case "/api/check-write":
 			state.checkCalls++
 			var req struct {
@@ -68,7 +77,9 @@ func newSubdirPreToolServer(t *testing.T, root string, state *subdirPreToolMock)
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"allowed": true, "rev": req.Rev, "run": req.Run, "part": req.Part})
 		case "/api/check-outcome":
-			var req struct{ Checks []any `json:"checks"` }
+			var req struct {
+				Checks []any `json:"checks"`
+			}
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			_ = json.NewEncoder(w).Encode(map[string]any{"recorded": len(req.Checks), "passed": true, "rev": 3, "run": 55, "part": "R1"})
 		default:
@@ -78,7 +89,6 @@ func newSubdirPreToolServer(t *testing.T, root string, state *subdirPreToolMock)
 	t.Cleanup(srv.Close)
 	return srv
 }
-
 func resolvedTempDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -96,7 +106,6 @@ func mustWriteHookFile(t *testing.T, path, body string) {
 		t.Fatal(err)
 	}
 }
-
 func hookDeskPort(t *testing.T, srv *httptest.Server) int {
 	t.Helper()
 	port, err := strconv.Atoi(strings.TrimPrefix(srv.URL, "http://127.0.0.1:"))
@@ -105,7 +114,6 @@ func hookDeskPort(t *testing.T, srv *httptest.Server) int {
 	}
 	return port
 }
-
 func TestHookCmdRoutesBindingAndWriteByEventWorkDir(t *testing.T) {
 	workspace, _ := initHookGitWorktree(t)
 	repo, _ := initHookGitWorktree(t)
@@ -206,28 +214,22 @@ func TestPreToolCheckSubdirWorkDirPreservesCwdForShellAndWriteTools(t *testing.T
 	root := resolvedTempDir(t)
 	webDir := filepath.Join(root, "web")
 	mustWriteHookFile(t, filepath.Join(webDir, "src", "App.tsx"), "export {}\n")
-
 	state := &subdirPreToolMock{allowedPaths: []string{"web/src/App.tsx"}}
 	srv := newSubdirPreToolServer(t, root, state)
 	c := deskclient.Client{Origin: srv.URL, Actor: "agent", HTTP: srv.Client()}
-
 	// 1. Shell write inside subdir resolves relative path from webDir against bound root.
 	res, err := PreToolCheck(t.Context(), c, webDir, "", "", "", 0, hook.HookEvent{Event: hook.EventPreTool, ToolName: "run_command", Command: "echo '// ok' >> src/App.tsx"})
 	if err != nil || !res.Allowed {
 		t.Fatalf("expected subdir shell write to web/src/App.tsx allowed, got res=%+v err=%v", res, err)
 	}
 	// 2. Shell write inside subdir to root-named file is denied when only root file is allowed.
-	state.mu.Lock()
-	state.allowedPaths = []string{"allowed.go"}
-	state.mu.Unlock()
+	state.setAllowed("allowed.go")
 	res, err = PreToolCheck(t.Context(), c, webDir, "", "", "", 0, hook.HookEvent{Event: hook.EventPreTool, ToolName: "run_command", Command: "echo '// x' > allowed.go"})
 	if err != nil || res.Allowed {
 		t.Fatalf("expected subdir shell write to web/allowed.go denied, got res=%+v err=%v", res, err)
 	}
 	// 3. Write/Edit tool with relative FilePath in subdir rebases against bound.Root unconditionally.
-	state.mu.Lock()
-	state.allowedPaths = []string{"web/src/App.tsx"}
-	state.mu.Unlock()
+	state.setAllowed("web/src/App.tsx")
 	for _, fp := range []string{"src/App.tsx", "./src/App.tsx"} {
 		res, err = PreToolCheck(t.Context(), c, webDir, "", "", "", 0, hook.HookEvent{Event: hook.EventPreTool, ToolName: "edit_file", FilePaths: []string{fp}})
 		if err != nil || !res.Allowed {
@@ -242,15 +244,12 @@ func TestPreToolCheckSubdirWorkDirPreservesCwdForShellAndWriteTools(t *testing.T
 		}
 	}
 	// 4. Write/Edit tool with relative FilePath in subdir is denied when only root-level path is allowed.
-	state.mu.Lock()
-	state.allowedPaths = []string{"src/App.tsx"}
-	state.mu.Unlock()
+	state.setAllowed("src/App.tsx")
 	res, err = PreToolCheck(t.Context(), c, webDir, "", "", "", 0, hook.HookEvent{Event: hook.EventPreTool, ToolName: "edit_file", FilePaths: []string{"src/App.tsx"}})
 	if err != nil || res.Allowed {
 		t.Fatalf("expected edit_file src/App.tsx from web/ denied against root-only scope, got res=%+v err=%v", res, err)
 	}
 }
-
 func setupIsolatedHookPorts(t *testing.T) string {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
@@ -265,7 +264,6 @@ func setupIsolatedHookPorts(t *testing.T) string {
 	t.Setenv("VRN_RUNTIME_PORTS_DIR", ports)
 	return ports
 }
-
 func registerHookRuntimePort(t *testing.T, portsDir, repo string, srv *httptest.Server) string {
 	t.Helper()
 	hash := deskclient.RepoRootHash(repo)
@@ -278,7 +276,6 @@ func registerHookRuntimePort(t *testing.T, portsDir, repo string, srv *httptest.
 	}
 	return hash
 }
-
 func addHookLinkedWorktree(t *testing.T, repo, name, branch string) string {
 	t.Helper()
 	wtDir := filepath.Join(repo, ".worktrees", name)
@@ -297,25 +294,24 @@ func TestPreToolResolvesClientByFilePathsFromOutsideRepo(t *testing.T) {
 	outside := resolvedTempDir(t)
 	t.Chdir(outside)
 	ports := setupIsolatedHookPorts(t)
-
 	repo, _ := initHookGitWorktree(t)
 	wt := addHookLinkedWorktree(t, repo, "wt-files", "feat/wt-files")
 	mustWriteHookFile(t, filepath.Join(wt, "app.go"), "package app\n")
 	state := &subdirPreToolMock{repoHash: deskclient.RepoRootHash(repo), allowedPaths: []string{"app.go", "newsub/"}}
 	srv := newSubdirPreToolServer(t, wt, state)
 	registerHookRuntimePort(t, ports, repo, srv)
-
 	for _, tc := range []struct {
 		name   string
 		client func() deskclient.Client
 	}{
 		{"local auto client", func() deskclient.Client { return deskclient.Local(deskclient.DefaultPort) }},
-		{"error client from discovery miss", func() deskclient.Client { return deskclient.ErrorClient(errors.New("живой vrn-desk не найден в runtime/ports"), "agent") }},
+		{"error client from discovery miss", func() deskclient.Client {
+			return deskclient.ErrorClient(errors.New("живой vrn-desk не найден в runtime/ports"), "agent")
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := tc.client()
 			defer c.Close()
-
 			// 1. Existing allowed file in linked worktree.
 			allowedPath := filepath.Join(wt, "app.go")
 			res, err := PreToolCheck(t.Context(), c, outside, "", "", "", 0, hook.HookEvent{Event: hook.EventPreTool, ToolName: "edit_file", FilePaths: []string{allowedPath}})
@@ -363,11 +359,9 @@ func TestPreToolResolvesClientByFilePathsFromOutsideRepo(t *testing.T) {
 func TestPreToolResolvesClientByCdFromOutsideAndOtherRepo(t *testing.T) {
 	outside := resolvedTempDir(t)
 	ports := setupIsolatedHookPorts(t)
-
 	repoA, _ := initHookGitWorktree(t)
 	repoB, _ := initHookGitWorktree(t)
 	wtB := addHookLinkedWorktree(t, repoB, "wt-b", "feat/wt-b")
-
 	var repoACheckWrites atomic.Int32
 	srvA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(deskclient.HeaderRepoHash, deskclient.RepoRootHash(repoA))
@@ -383,7 +377,6 @@ func TestPreToolResolvesClientByCdFromOutsideAndOtherRepo(t *testing.T) {
 	}))
 	defer srvA.Close()
 	registerHookRuntimePort(t, ports, repoA, srvA)
-
 	stateB := &subdirPreToolMock{repoHash: deskclient.RepoRootHash(repoB), allowedPaths: []string{"app.go"}}
 	srvB := newSubdirPreToolServer(t, wtB, stateB)
 	registerHookRuntimePort(t, ports, repoB, srvB)
@@ -393,7 +386,6 @@ func TestPreToolResolvesClientByCdFromOutsideAndOtherRepo(t *testing.T) {
 			repoACheckWrites.Store(0)
 			c := deskclient.Local(deskclient.DefaultPort)
 			defer c.Close()
-
 			// Allowed shell write via cd <wtB>.
 			res, err := PreToolCheck(t.Context(), c, tc.cwd, "", "", "", 0, hook.HookEvent{Event: hook.EventPreTool, ToolName: "run_command", Command: "cd " + wtB + " && echo ok >> app.go"})
 			if err != nil || !res.Allowed {
@@ -430,13 +422,11 @@ func TestPreToolNoLiveDeskDoesNotFallbackToDefaultPort(t *testing.T) {
 	outside := resolvedTempDir(t)
 	t.Chdir(outside)
 	ports := setupIsolatedHookPorts(t)
-
 	// 1. Bound Vernier repo without live Desk fails closed with honest diagnostic (no 8791 fallback).
 	boundRepo, _ := initHookGitWorktree(t)
 	mustWriteHookFile(t, filepath.Join(boundRepo, ".vrn", "marker"), "1")
 	c := deskclient.Local(deskclient.DefaultPort)
 	defer c.Close()
-
 	res, err := PreToolCheck(t.Context(), c, outside, "", "", "", 0, hook.HookEvent{Event: hook.EventPreTool, ToolName: "edit_file", FilePaths: []string{filepath.Join(boundRepo, "app.go")}})
 	if err != nil || res.Allowed {
 		t.Fatalf("expected fail-closed for bound repo without live Desk, got res=%+v err=%v", res, err)
@@ -464,10 +454,12 @@ func TestPreToolRespectsPinnedAndRemoteClientsOnHintDirs(t *testing.T) {
 	outside := resolvedTempDir(t)
 	t.Chdir(outside)
 	ports := setupIsolatedHookPorts(t)
-
 	repo, _ := initHookGitWorktree(t)
 	var targetHits atomic.Int32
-	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { targetHits.Add(1); w.WriteHeader(http.StatusInternalServerError) }))
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
 	defer targetSrv.Close()
 	registerHookRuntimePort(t, ports, repo, targetSrv)
 	pinnedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -478,7 +470,6 @@ func TestPreToolRespectsPinnedAndRemoteClientsOnHintDirs(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer pinnedSrv.Close()
-
 	// 1. Explicit VRN_PORT pin prevents re-resolution to repo's runtime port.
 	t.Setenv("VRN_PORT", strconv.Itoa(hookDeskPort(t, pinnedSrv)))
 	pinnedClient := deskclient.Local(deskclient.DefaultPort)
@@ -501,7 +492,6 @@ func TestPreToolRespectsPinnedAndRemoteClientsOnHintDirs(t *testing.T) {
 		t.Fatalf("remote client unexpectedly hit local repo Desk %d times", n)
 	}
 }
-
 func runHookCmdStr(t *testing.T, c deskclient.Client, event, repo, body string) string {
 	t.Helper()
 	args := []string{"-harness", "agy", "-event", event}
@@ -514,7 +504,6 @@ func runHookCmdStr(t *testing.T, c deskclient.Client, event, repo, body string) 
 	}
 	return out.String()
 }
-
 func TestHookCmdSingleBindingCallAndLocalPolicyLeaseCache(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("VRN_HOOK_LEASE_SECRET", "")
@@ -522,7 +511,6 @@ func TestHookCmdSingleBindingCallAndLocalPolicyLeaseCache(t *testing.T) {
 	mustWriteHookFile(t, filepath.Join(repo, "app.go"), "package app\n")
 	state := &subdirPreToolMock{allowedPaths: []string{"app.go"}}
 	srv := newSubdirPreToolServer(t, repo, state)
-
 	// 1. Without bearer/secret: Cmd pre_tool issues exactly 1 GET /api/hook/binding (no double fetch).
 	c := deskclient.Client{Origin: srv.URL, Actor: "agent", HTTP: srv.Client()}
 	in := `{"cwd":` + strconv.Quote(repo) + `,"toolName":"edit_file","toolInput":{"Path":"app.go"}}`
@@ -543,7 +531,6 @@ func TestHookCmdSingleBindingCallAndLocalPolicyLeaseCache(t *testing.T) {
 		t.Fatalf("cached local lease must still deny out-of-scope: binding=%d out=%s", state.bindingCalls, got)
 	}
 }
-
 func TestPreToolReadOnlyFallbackWhenDeskUnavailable(t *testing.T) {
 	repo, _ := initHookGitWorktree(t)
 	mustWriteHookFile(t, filepath.Join(repo, ".vrn", "marker"), "1")
@@ -581,7 +568,8 @@ func TestHookCmdStopSkipsCleanSessionAndStopHookActive(t *testing.T) {
 			t.Fatalf("git %v: %v %s", args, err, out)
 		}
 	}
-	srv := newSubdirPreToolServer(t, repo, &subdirPreToolMock{allowedPaths: []string{"app.go"}})
+	st := &subdirPreToolMock{allowedPaths: []string{"app.go"}}
+	srv := newSubdirPreToolServer(t, repo, st)
 	c := deskclient.Client{Origin: srv.URL, Actor: "agent", HTTP: srv.Client()}
 	if strings.TrimSpace(runHookCmdStr(t, c, "stop", repo, `{}`)) != `{}` {
 		t.Fatal("expected clean stop allowed")
@@ -589,5 +577,23 @@ func TestHookCmdStopSkipsCleanSessionAndStopHookActive(t *testing.T) {
 	mustWriteHookFile(t, filepath.Join(repo, "app.go"), "package app\n")
 	if strings.TrimSpace(runHookCmdStr(t, c, "stop", repo, `{"stopHookActive":true}`)) != `{}` {
 		t.Fatal("expected stopHookActive skip")
+	}
+	for _, tc := range []struct {
+		noBind bool
+		phase  string
+	}{{false, "spec"}, {true, ""}} {
+		st.setStop(tc.noBind, tc.phase, "plan_review")
+		if got := strings.TrimSpace(runHookCmdStr(t, c, "stop", repo, `{}`)); got != `{}` {
+			t.Fatalf("expected read-only stop allowed (%+v), got %s", tc, got)
+		}
+	}
+	mustWriteHookFile(t, filepath.Join(repo, ".vrn", "checks.json"), `{"checks":[{"id":"ok","argv":["true"],"required":true}]}`)
+	st.setStop(false, "implement", "approve")
+	if got := strings.TrimSpace(runHookCmdStr(t, c, "stop", repo, `{}`)); got != `{}` {
+		t.Fatalf("expected implement stop without openspec allowed, got %s", got)
+	}
+	mustWriteHookFile(t, filepath.Join(repo, "openspec", ".keep"), "")
+	if got := runHookCmdStr(t, c, "stop", repo, `{}`); !strings.Contains(got, `"decision":"continue"`) || !strings.Contains(got, "arch_check") {
+		t.Fatalf("expected implement stop with broken openspec/ to fail closed, got %s", got)
 	}
 }

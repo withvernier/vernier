@@ -437,7 +437,7 @@ func TestResolveProjectTestCmdNoWorktreeGradleExactMatching(t *testing.T) {
 
 func TestFormatLocalVerifyChainCmdPreservesWorktreeRootForSubdirTestCmd(t *testing.T) {
 	t.Parallel()
-	got := formatLocalVerifyChainCmd("cd web && bun test", "main")
+	got := formatLocalVerifyChainCmd("cd web && bun test", "main", "")
 	want := "(cd web && bun test) && vrn agent arch check -reflexion -strict && vrn agent arch check -erosion -base main && vrn agent test-guard -worktree"
 	if got != want {
 		t.Fatalf("formatLocalVerifyChainCmd = %q, want %q", got, want)
@@ -540,7 +540,7 @@ func TestOptimizeHeavyGoCommands(t *testing.T) {
 			if gotLocal != tc.wantLocal || gotEval != tc.wantEval {
 				t.Fatalf("optimizeHeavyGoCommands = (%q, %q), want (%q, %q)", gotLocal, gotEval, tc.wantLocal, tc.wantEval)
 			}
-			wantChain, wantEvalCmd := formatLocalVerifyChainCmd(tc.wantLocal, "main"), formatEvaluateScenarioCmd("VRN-1280", "R1", in.RequiredChecks, tc.wantEval)
+			wantChain, wantEvalCmd := formatLocalVerifyChainCmd(tc.wantLocal, "main", tc.dir), formatEvaluateScenarioCmd("VRN-1280", "R1", in.RequiredChecks, tc.wantEval)
 			dispatch, err := BuildDispatchPrompt(in)
 			if err != nil {
 				t.Fatalf("BuildDispatchPrompt: %v", err)
@@ -568,22 +568,22 @@ func TestFormatEvaluateScenarioCmd(t *testing.T) {
 	}{
 		{
 			name: "empty required checks falls back to default single scenario",
-			want: `EV=$(vrn agent evaluate -ref HEAD -scenario 'VRN-1314 R2 verification' -cmd 'go test -race ./internal/coordinator' | jq -c '[.scenario_evidence]')`,
+			want: `EV=$(vrn agent evaluate -ref HEAD -timeout 5m -scenario 'VRN-1314 R2 verification' -cmd 'go test -race ./internal/coordinator' | jq -c '[.scenario_evidence]')`,
 		},
 		{
 			name:   "single required check keeps scenario_evidence array format",
 			checks: []string{cmd},
-			want:   `EV=$(vrn agent evaluate -ref HEAD -scenario 'go test -race ./internal/coordinator' -cmd 'go test -race ./internal/coordinator' | jq -c '[.scenario_evidence]')`,
+			want:   `EV=$(vrn agent evaluate -ref HEAD -timeout 5m -scenario 'go test -race ./internal/coordinator' -cmd 'go test -race ./internal/coordinator' | jq -c '[.scenario_evidence]')`,
 		},
 		{
 			name:   "multiple required checks use single multi-scenario evaluate invocation",
 			checks: []string{"Check A", "Check B", "Check C"},
-			want:   `EV=$(vrn agent evaluate -ref HEAD -scenario 'Check A' -scenario 'Check B' -scenario 'Check C' -cmd 'go test -race ./internal/coordinator' | jq -c '.evidence')`,
+			want:   `EV=$(vrn agent evaluate -ref HEAD -timeout 5m -scenario 'Check A' -scenario 'Check B' -scenario 'Check C' -cmd 'go test -race ./internal/coordinator' | jq -c '.evidence')`,
 		},
 		{
 			name:   "duplicate scenarios are deduplicated before formatting",
 			checks: []string{"Check A", "Check A"},
-			want:   `EV=$(vrn agent evaluate -ref HEAD -scenario 'Check A' -cmd 'go test -race ./internal/coordinator' | jq -c '[.scenario_evidence]')`,
+			want:   `EV=$(vrn agent evaluate -ref HEAD -timeout 5m -scenario 'Check A' -cmd 'go test -race ./internal/coordinator' | jq -c '[.scenario_evidence]')`,
 		},
 	}
 	for _, tc := range cases {

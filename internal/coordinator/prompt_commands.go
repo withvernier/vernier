@@ -479,12 +479,33 @@ func resolveGoTestTargets(explicit, allowedPaths []string) []string {
 	return out
 }
 
-func formatLocalVerifyChainCmd(testCmd, baseRef string) string {
+func shouldIncludeReflexionCheck(worktreePath string) bool {
+	wt := strings.TrimSpace(worktreePath)
+	if wt == "" {
+		return true
+	}
+	info, err := os.Stat(wt)
+	if err != nil || !info.IsDir() {
+		return true
+	}
+	openSpecInfo, err := os.Stat(filepath.Join(wt, "openspec"))
+	return err == nil && openSpecInfo.IsDir()
+}
+
+func formatLocalVerifyChainCmd(testCmd, baseRef, worktreePath string) string {
 	chained := testCmd
 	if strings.HasPrefix(chained, "cd ") {
 		chained = "(" + chained + ")"
 	}
-	return chained + " && vrn agent arch check -reflexion -strict && vrn agent arch check -erosion -base " + resolvePromptBaseRef(baseRef) + " && vrn agent test-guard -worktree"
+	parts := []string{chained}
+	if shouldIncludeReflexionCheck(worktreePath) {
+		parts = append(parts, "vrn agent arch check -reflexion -strict")
+	}
+	parts = append(parts,
+		"vrn agent arch check -erosion -base "+resolvePromptBaseRef(baseRef),
+		"vrn agent test-guard -worktree",
+	)
+	return strings.Join(parts, " && ")
 }
 
 func formatEvaluateScenarioCmd(taskKey, partKey string, requiredChecks []string, testCmd string) string {
@@ -501,12 +522,13 @@ func formatEvaluateScenarioCmd(taskKey, partKey string, requiredChecks []string,
 	if len(checks) == 0 {
 		checks = []string{fmt.Sprintf("%s %s verification", taskKey, partKey)}
 	}
+	timeout := resolvePromptEvaluateTimeout(testCmd)
 	if len(checks) == 1 {
-		return fmt.Sprintf("EV=$(vrn agent evaluate -ref HEAD -scenario %s -cmd %s | jq -c '[.scenario_evidence]')",
-			shellSingleQuote(checks[0]), shellSingleQuote(testCmd))
+		return fmt.Sprintf("EV=$(vrn agent evaluate -ref HEAD -timeout %s -scenario %s -cmd %s | jq -c '[.scenario_evidence]')",
+			timeout, shellSingleQuote(checks[0]), shellSingleQuote(testCmd))
 	}
 	var b strings.Builder
-	b.WriteString("EV=$(vrn agent evaluate -ref HEAD")
+	fmt.Fprintf(&b, "EV=$(vrn agent evaluate -ref HEAD -timeout %s", timeout)
 	for _, chk := range checks {
 		fmt.Fprintf(&b, " -scenario %s", shellSingleQuote(chk))
 	}
