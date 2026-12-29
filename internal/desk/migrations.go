@@ -291,6 +291,19 @@ func (a *startupMigrations) migrateOnOpen(ctx context.Context, root string, exis
 	if err := a.applyStartupMigrations(ctx); err != nil {
 		return fmt.Errorf("ошибка миграции, резервная копия сохранена в %s: %w", dir, err)
 	}
+	if res, err := pgops.PrunePreMigrationBackups(ctx, root, pgops.PreMigrationRetentionOptions{
+		Keep:        pgops.DefaultPreMigrationBackupKeep,
+		ProtectPath: dir,
+	}); err != nil {
+		slog.Warn(fmt.Sprintf("Очистка устаревших pre-migration копий: %v", err))
+	} else if len(res.Removed) > 0 {
+		slog.Info(fmt.Sprintf("Очищены устаревшие pre-migration копии: удалено=%d, освобождено=%d", len(res.Removed), res.FreedBytes))
+	}
+	if res, err := pgops.RotatePostgresLog(ctx, root, pgops.PostgresLogRotateOptions{}); err != nil {
+		slog.Warn(fmt.Sprintf("Ротация postgres.log после миграции: %v", err))
+	} else if res.Rotated || res.FreedBytes > 0 {
+		slog.Info(fmt.Sprintf("Ротация postgres.log: освобождено=%d", res.FreedBytes))
+	}
 	return nil
 }
 

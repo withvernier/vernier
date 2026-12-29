@@ -24,16 +24,19 @@ const (
 
 // BackupScheduleConfig configures the periodic local PG17 backup scheduler.
 type BackupScheduleConfig struct {
-	CheckTarget  func() error
-	DataDir      string
-	BackupsDir   string
-	Interval     time.Duration
-	Keep         int
-	InitialDelay time.Duration
-	RunTimeout   time.Duration
-	Now          func() time.Time
-	CreateFunc   func(ctx context.Context, opts BackupCreateOptions) (BackupCreateResult, error)
-	PruneFunc    func(ctx context.Context, backupsRoot string, keep int) (BackupPruneResult, error)
+	CheckTarget             func() error
+	DataDir                 string
+	BackupsDir              string
+	Interval                time.Duration
+	Keep                    int
+	PreMigrationKeep        int
+	PostgresLogMaxBytes     int64
+	PostgresLogKeepArchives int
+	InitialDelay            time.Duration
+	RunTimeout              time.Duration
+	Now                     func() time.Time
+	CreateFunc              func(ctx context.Context, opts BackupCreateOptions) (BackupCreateResult, error)
+	PruneFunc               func(ctx context.Context, backupsRoot string, keep int) (BackupPruneResult, error)
 }
 
 type BackupScheduler struct {
@@ -52,6 +55,15 @@ func NewBackupScheduler(cfg BackupScheduleConfig) *BackupScheduler {
 	}
 	if cfg.Keep < 1 {
 		cfg.Keep = defaultAutoBackupKeep
+	}
+	if cfg.PreMigrationKeep < 1 {
+		cfg.PreMigrationKeep = DefaultPreMigrationBackupKeep
+	}
+	if cfg.PostgresLogMaxBytes <= 0 {
+		cfg.PostgresLogMaxBytes = DefaultPostgresLogMaxBytes
+	}
+	if cfg.PostgresLogKeepArchives < 1 {
+		cfg.PostgresLogKeepArchives = DefaultPostgresLogKeepArchives
 	}
 	if cfg.RunTimeout <= 0 {
 		cfg.RunTimeout = defaultAutoBackupTimeout
@@ -162,6 +174,8 @@ func (s *BackupScheduler) RunOnce() {
 	runCtx, cancel := context.WithTimeout(s.ctx, s.cfg.RunTimeout)
 	defer cancel()
 
+	s.runMaintenance(runCtx)
+
 	res, err := s.cfg.CreateFunc(runCtx, BackupCreateOptions{
 		DataDir: s.cfg.DataDir,
 		OutDir:  s.cfg.BackupsDir,
@@ -184,6 +198,31 @@ func (s *BackupScheduler) RunOnce() {
 		return
 	}
 	slog.Info(fmt.Sprintf("auto-backup: created %s (size=%d, kept=%d, removed=%d)", res.Dir, res.Manifest.SizeBytes, len(pruneRes.Kept), len(pruneRes.Removed)))
+}
+
+func (s *BackupScheduler) runMaintenance(ctx context.Context) {
+	if strings.TrimSpace(s.cfg.DataDir) == "" || ctx.Err() != nil {
+		return
+	}
+	if res, err := PrunePreMigrationBackups(ctx, s.cfg.DataDir, PreMigrationRetentionOptions{
+		Keep: s.cfg.PreMigrationKeep,
+	}); err != nil {
+		if !errors.Is(err, context.Canceled) && s.ctx.Err() == nil {
+			slog.Warn(fmt.Sprintf("auto-backup: pre-migration prune failed for %s: %v", s.cfg.DataDir, err))
+		}
+	} else if len(res.Removed) > 0 {
+		slog.Info(fmt.Sprintf("auto-backup: pruned pre-migration backups in %s (kept=%d, removed=%d, freed_bytes=%d)", res.Root, len(res.Kept), len(res.Removed), res.FreedBytes))
+	}
+	if res, err := RotatePostgresLog(ctx, s.cfg.DataDir, PostgresLogRotateOptions{
+		MaxBytes:     s.cfg.PostgresLogMaxBytes,
+		KeepArchives: s.cfg.PostgresLogKeepArchives,
+	}); err != nil {
+		if !errors.Is(err, context.Canceled) && s.ctx.Err() == nil {
+			slog.Warn(fmt.Sprintf("auto-backup: postgres.log rotate failed for %s: %v", s.cfg.DataDir, err))
+		}
+	} else if res.Rotated || res.FreedBytes > 0 {
+		slog.Info(fmt.Sprintf("auto-backup: rotated %s (before=%d, after=%d, freed_bytes=%d)", res.Path, res.BeforeBytes, res.AfterBytes, res.FreedBytes))
+	}
 }
 
 // latestBackupTimestamp scans backupsDir for valid backup manifests and returns
