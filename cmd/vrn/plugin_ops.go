@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -21,6 +20,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alecthomas/kong"
+
+	"vernier/internal/agentcli/deskclient"
 	"vernier/internal/plugins"
 	"vernier/pkg/pluginapi"
 )
@@ -60,7 +62,8 @@ type pluginDoctorReport struct {
 
 func defaultPluginDiscoverOptions() plugins.DiscoverOptions {
 	userDir, _ := defaultUserPluginsDir()
-	return plugins.DiscoverOptions{PluginsDir: strings.TrimSpace(os.Getenv("VRN_PLUGINS_DIR")), UserDir: userDir}
+	cfg := resolveCLIRuntimeConfig(nil)
+	return plugins.DiscoverOptions{PluginsDir: cfg.PluginsDir, CustomDir: cfg.PluginsCustomDir, UserDir: userDir}
 }
 
 func defaultUserPluginsDir() (string, error) {
@@ -93,27 +96,31 @@ func discoverLocalPluginInfos(showAll bool) ([]pluginInfo, error) {
 }
 
 func runPluginInstall(env *ctxRunEnv, args []string) error {
-	fs := newDiscardFlagSet("plugin install")
-	shaFlag, idFlag := fs.String("sha256", "", ""), fs.String("id", "", "")
-	force, asJSON := fs.Bool("force", false, ""), fs.Bool("json", false, "")
-	pos, err := parsePluginFlags(fs, args, map[string]bool{"force": true, "json": true})
-	if err != nil || len(pos) != 1 {
+	var cli struct {
+		SHA256 string   `name:"sha256"`
+		ID     string   `name:"id"`
+		Force  bool     `name:"force"`
+		JSON   bool     `name:"json"`
+		Pos    []string `arg:"" optional:""`
+	}
+	err := parsePluginKong("plugin install", &cli, args, map[string]bool{"force": true, "json": true})
+	if err != nil || len(cli.Pos) != 1 {
 		return errors.New("usage: vrn plugin install <path|https-url> --sha256 <hex> [--id <id>] [--force] [--json]")
 	}
-	expectedSHA := strings.ToLower(strings.TrimSpace(*shaFlag))
+	expectedSHA := strings.ToLower(strings.TrimSpace(cli.SHA256))
 	if !isValidHexSHA256(expectedSHA) {
 		return errors.New("--sha256 is required and must be a 64-character hex SHA-256 digest")
 	}
-	source, requestedID := strings.TrimSpace(pos[0]), strings.TrimSpace(*idFlag)
+	source, requestedID := strings.TrimSpace(cli.Pos[0]), strings.TrimSpace(cli.ID)
 	isURL, err := validatePluginInstallSource(source)
 	if err != nil || (requestedID != "" && !isSafePluginID(requestedID)) {
 		return cmp.Or(err, fmt.Errorf("invalid plugin --id %q", requestedID))
 	}
-	res, err := installPluginFromSource(env.ctx, source, isURL, expectedSHA, requestedID, *force)
+	res, err := installPluginFromSource(env.ctx, source, isURL, expectedSHA, requestedID, cli.Force)
 	if err != nil {
 		return err
 	}
-	if *asJSON {
+	if cli.JSON {
 		return writeMarshaledJSON(env.out, res)
 	}
 	_, err = fmt.Fprintf(env.out, "Installed plugin %s v%s into %s (disabled by default; run 'vrn plugin enable %s' to enable)\n", res.ID, res.Version, res.PluginDir, res.ID)
@@ -428,44 +435,60 @@ func checkOnePluginDoctor(id string, d plugins.DiscoveredPlugin, found bool, pin
 	return entry
 }
 
-func newDiscardFlagSet(name string) *flag.FlagSet {
-	fs := flag.NewFlagSet(name, flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	return fs
+func newDiscardFlagSet(name string) *deskclient.FlagSet { return deskclient.Flags(name) }
+
+func parsePluginKong(name string, target any, args []string, boolFlags map[string]bool) error {
+	parser, err := kong.New(target, kong.Name(name), kong.Writers(io.Discard, io.Discard), kong.NoDefaultHelp(), kong.WithHyphenPrefixedParameters(true), kong.Exit(func(int) {}))
+	if err != nil {
+		return err
+	}
+	norm, err := normalizePluginKongArgs(args, boolFlags)
+	if err != nil {
+		return err
+	}
+	_, err = parser.Parse(norm)
+	return err
+}
+
+func normalizePluginKongArgs(args []string, boolFlags map[string]bool) ([]string, error) {
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		if a := args[i]; a == "--" {
+			return append(out, args[i:]...), nil
+		} else if strings.HasPrefix(a, "-") && a != "-" && !strings.HasPrefix(a, "---") {
+			norm := strings.TrimPrefix(strings.TrimPrefix(a, "-"), "-")
+			name, _, hasEq := strings.Cut(norm, "=")
+			out = append(out, "--"+norm)
+			if !hasEq && !boolFlags[name] {
+				if i+1 >= len(args) {
+					return nil, fmt.Errorf("flag needs an argument: --%s", name)
+				}
+				i++
+				out = append(out, args[i])
+			}
+		} else {
+			out = append(out, a)
+		}
+	}
+	return out, nil
 }
 
 func parseJSONPos(name string, args []string, minPos, maxPos int, usage string) (bool, []string, error) {
-	fs := newDiscardFlagSet(name)
-	asJSON := fs.Bool("json", false, "")
-	pos, err := parsePluginFlags(fs, args, map[string]bool{"json": true})
-	if err != nil || len(pos) < minPos || len(pos) > maxPos {
+	var cli struct {
+		JSON bool     `name:"json"`
+		Pos  []string `arg:"" optional:""`
+	}
+	if err := parsePluginKong(name, &cli, args, map[string]bool{"json": true}); err != nil || len(cli.Pos) < minPos || len(cli.Pos) > maxPos {
 		return false, nil, errors.New(usage)
 	}
-	return *asJSON, pos, nil
+	return cli.JSON, cli.Pos, nil
 }
 
-func parsePluginFlags(fs *flag.FlagSet, args []string, boolFlags map[string]bool) ([]string, error) {
-	var flagArgs, posArgs []string
-	for i := 0; i < len(args); i++ {
-		if a := args[i]; a == "--" {
-			posArgs = append(posArgs, args[i+1:]...)
-			break
-		} else if strings.HasPrefix(a, "-") && a != "-" {
-			norm := strings.TrimPrefix(strings.TrimPrefix(a, "-"), "-")
-			name, _, hasEq := strings.Cut(norm, "=")
-			flagArgs = append(flagArgs, "-"+norm)
-			if !hasEq && !boolFlags[name] && i+1 < len(args) {
-				i++
-				flagArgs = append(flagArgs, args[i])
-			}
-		} else {
-			posArgs = append(posArgs, a)
-		}
-	}
-	if err := fs.Parse(flagArgs); err != nil {
+func parsePluginFlags(fs *deskclient.FlagSet, args []string, _ map[string]bool) ([]string, error) {
+	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}
-	return append(posArgs, fs.Args()...), nil
+	return fs.Args(), nil
 }
 
 func decodePluginList(raw []byte) ([]pluginInfo, error) {

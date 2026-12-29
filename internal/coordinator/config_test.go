@@ -440,3 +440,23 @@ func TestConfigContainerModePermissionsSymlinksAndFailClosed(t *testing.T) {
 		t.Fatalf("expected world-writable dir 0777 to be rejected in container_mode, got: %v", err)
 	}
 }
+
+func TestRenderEmbeddedOrUserPromptReturnsErrorWithoutPanic(t *testing.T) {
+	isolateUserPromptsHome(t)
+	logBuf := captureStandardLog(t)
+
+	if _, err := renderEmbeddedOrUserPromptWithError("../escape.tmpl.md", nil); err == nil {
+		t.Fatal("expected error for invalid prompt template name")
+	}
+	if _, err := renderEmbeddedOrUserPromptWithError("missing_template.tmpl.md", nil); err == nil {
+		t.Fatal("expected error for missing embedded prompt template")
+	}
+
+	got := renderEmbeddedOrUserPrompt("missing_template.tmpl.md", nil)
+	if got != "" {
+		t.Fatalf("expected empty output on missing template, got %q", got)
+	}
+	if !strings.Contains(logBuf.String(), "failed to render prompt template") {
+		t.Fatalf("expected logged template render error, got %q", logBuf.String())
+	}
+}

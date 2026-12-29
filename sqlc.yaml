@@ -50,6 +50,8 @@ sql:
       - "internal/desk/sql/queries/zones.sql"
       - "internal/desk/sql/queries/rag.sql"
       - "internal/desk/sql/queries/research.sql"
+      - "internal/desk/state.sql"
+      - "internal/desk/state_summary.sql"
     schema:
       - "internal/desk/sql/schema/schema.sql"
       - "internal/desk/sql/schema/tables.sql"

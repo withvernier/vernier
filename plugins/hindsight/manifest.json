@@ -1,0 +1,47 @@
+{
+  "manifest_version": 1,
+  "id": "vrn-plugin-hindsight",
+  "name": "Vernier Hindsight Memory Index",
+  "version": "1.0.0",
+  "description": "Out-of-process Hindsight HTTP memory index plugin for ranking, retaining, and invalidating public shared-context records",
+  "capabilities": [
+    "memory.index"
+  ],
+  "permissions": {
+    "secrets": [
+      "api_key"
+    ]
+  },
+  "config_schema": {
+    "fields": [
+      {
+        "name": "base_url",
+        "type": "url",
+        "description": "Absolute HTTP(S) Hindsight base URL without credentials, query, or fragment",
+        "required": true
+      },
+      {
+        "name": "api_key",
+        "type": "string",
+        "description": "Optional Hindsight Bearer API key supplied exclusively via the secrets channel",
+        "required": false,
+        "secret": true,
+        "max_length": 4096
+      },
+      {
+        "name": "recall_timeout",
+        "type": "duration",
+        "description": "Timeout for Hindsight memory/rank HTTP calls",
+        "default": "750ms"
+      },
+      {
+        "name": "write_timeout",
+        "type": "duration",
+        "description": "Timeout for Hindsight memory/retain and memory/invalidate HTTP calls",
+        "default": "5s"
+      }
+    ]
+  },
+  "min_protocol": 1,
+  "max_protocol": 1
+}

@@ -1,3 +1,4 @@
+-- name: GetDeskStateJSON :one
 WITH legacy_sync AS (
   SELECT m.thread_key, mt.task_id,
          first_value(m.thread_key) OVER (PARTITION BY mt.task_id,l.title,l.body ORDER BY m.id) AS canonical
@@ -329,4 +330,4 @@ SELECT jsonb_build_object(
     ORDER BY o.detected_at DESC, o.id DESC
     LIMIT 50
  ) x),'[]'::jsonb)
-)
+)::jsonb AS state;

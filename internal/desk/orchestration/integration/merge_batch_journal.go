@@ -2,9 +2,13 @@ package integration
 
 import (
 	"context"
+	"errors"
 	"log"
+	"math"
 	"strings"
 	"time"
+
+	"github.com/cenkalti/backoff/v5"
 
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/gitcheck"
@@ -16,6 +20,8 @@ const (
 	defaultBatchJournalBaseBackoff    = 50 * time.Millisecond
 	defaultBatchJournalMaxBackoff     = 400 * time.Millisecond
 )
+
+var errBatchJournalPending = errors.New("integration: batch merge journal entries still pending")
 
 type batchJournalInsertFunc func(ctx context.Context, arg dbgen.MergeInsertHarnessLogParams) error
 
@@ -33,7 +39,6 @@ func defaultBatchJournalRetryPolicy() batchJournalRetryPolicy {
 		attemptTimeout: defaultBatchJournalAttemptTimeout,
 		baseBackoff:    defaultBatchJournalBaseBackoff,
 		maxBackoff:     defaultBatchJournalMaxBackoff,
-		sleep:          time.Sleep,
 	}
 }
 
@@ -50,27 +55,46 @@ func (p batchJournalRetryPolicy) normalized() batchJournalRetryPolicy {
 	if p.maxBackoff > 0 && p.baseBackoff > p.maxBackoff {
 		p.baseBackoff = p.maxBackoff
 	}
-	if p.sleep == nil {
-		p.sleep = time.Sleep
-	}
 	return p
 }
 
-func (p batchJournalRetryPolicy) backoffForRetry(retryIndex int) time.Duration {
-	if p.baseBackoff <= 0 || retryIndex <= 0 {
-		return 0
-	}
-	delay := p.baseBackoff
-	for i := 1; i < retryIndex; i++ {
-		if p.maxBackoff > 0 && delay >= p.maxBackoff {
-			return p.maxBackoff
+func (p batchJournalRetryPolicy) newBackOff() backoff.BackOff {
+	var bo backoff.BackOff = &backoff.ZeroBackOff{}
+	if p.baseBackoff > 0 {
+		exp := backoff.NewExponentialBackOff()
+		exp.InitialInterval = p.baseBackoff
+		exp.Multiplier = 2
+		exp.RandomizationFactor = 0
+		if p.maxBackoff > 0 {
+			exp.MaxInterval = p.maxBackoff
+		} else {
+			exp.MaxInterval = time.Duration(math.MaxInt64)
 		}
-		delay *= 2
+		exp.Reset()
+		bo = exp
 	}
-	if p.maxBackoff > 0 && delay > p.maxBackoff {
-		return p.maxBackoff
+	if p.sleep != nil {
+		return &sleepHookBackOff{inner: bo, sleep: p.sleep}
 	}
-	return delay
+	return bo
+}
+
+type sleepHookBackOff struct {
+	inner backoff.BackOff
+	sleep func(time.Duration)
+}
+
+func (b *sleepHookBackOff) Reset() { b.inner.Reset() }
+
+func (b *sleepHookBackOff) NextBackOff() time.Duration {
+	delay := b.inner.NextBackOff()
+	if delay == backoff.Stop {
+		return backoff.Stop
+	}
+	if delay > 0 {
+		b.sleep(delay)
+	}
+	return 0
 }
 
 // authoritativeBatchCommits extracts the verified batch tip and deduplicated
@@ -260,17 +284,19 @@ func recordReviewedBatchMergeWith(
 	baseCtx := context.WithoutCancel(ctx)
 	pending := entries
 	recorded := 0
+	attempt := 0
 
-	for attempt := 0; attempt < policy.maxAttempts && len(pending) > 0; attempt++ {
-		if attempt > 0 {
-			if delay := policy.backoffForRetry(attempt); delay > 0 {
-				policy.sleep(delay)
-			}
-		}
-		nextPending, succeeded := attemptBatchMergeLogRound(baseCtx, pending, insert, policy.attemptTimeout, attempt+1, policy.maxAttempts)
+	_, _ = backoff.Retry(baseCtx, func() (struct{}, error) {
+		attempt++
+		nextPending, succeeded := attemptBatchMergeLogRound(baseCtx, pending, insert, policy.attemptTimeout, attempt, policy.maxAttempts)
 		recorded += succeeded
 		pending = nextPending
-	}
+		if len(pending) == 0 {
+			return struct{}{}, nil
+		}
+		return struct{}{}, errBatchJournalPending
+	}, backoff.WithBackOff(policy.newBackOff()), backoff.WithMaxTries(uint(policy.maxAttempts)), backoff.WithMaxElapsedTime(0))
+
 	if len(pending) > 0 {
 		log.Printf("Не удалось записать harness_merge_log для пачки после %d попыток (осталось %d)", policy.maxAttempts, len(pending))
 	}

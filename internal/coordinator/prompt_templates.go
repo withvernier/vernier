@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"text/template"
 )
 
@@ -29,11 +30,39 @@ const (
 	MaxPromptTemplateBytes = 64 * 1024
 )
 
-// ResolveUserPromptsDir returns the operator prompt override directory.
-// Uses VRN_PROMPTS_DIR when set; otherwise defaults to ~/.vernier/prompts.
+var defaultPromptsDir atomic.Pointer[string]
+
+// SetDefaultPromptsDir sets the fallback operator prompts directory resolved
+// from runtimeconfig (coordinator.config_dir) via DI (ADR-0065).
+func SetDefaultPromptsDir(dir string) {
+	trimmed := strings.TrimSpace(dir)
+	if trimmed == "" {
+		defaultPromptsDir.Store(nil)
+		return
+	}
+	cleaned := filepath.Clean(trimmed)
+	defaultPromptsDir.Store(&cleaned)
+}
+
+// ResolveUserPromptsDir returns the operator prompt override directory
+// (VRN_PROMPTS_DIR > configured coordinator prompts dir > ~/.vernier/prompts).
 func ResolveUserPromptsDir() string {
-	if dir := strings.TrimSpace(os.Getenv("VRN_PROMPTS_DIR")); dir != "" {
-		return filepath.Clean(dir)
+	return resolveUserPromptsDir(nil)
+}
+
+func resolveUserPromptsDir(environFn func() []string) string {
+	if dir, ok := lookupFromEnviron(environFn, "VRN_PROMPTS_DIR"); ok {
+		if trimmed := strings.TrimSpace(dir); trimmed != "" {
+			return filepath.Clean(trimmed)
+		}
+	}
+	if configured := defaultPromptsDir.Load(); configured != nil && *configured != "" {
+		return *configured
+	}
+	if cfgDir, ok := lookupFromEnviron(environFn, "VRN_COORDINATOR_CONFIG_DIR"); ok {
+		if trimmed := strings.TrimSpace(cfgDir); trimmed != "" {
+			return filepath.Join(filepath.Clean(trimmed), "prompts")
+		}
 	}
 	home, err := os.UserHomeDir()
 	if err != nil || strings.TrimSpace(home) == "" {
@@ -153,10 +182,19 @@ func RenderPromptTemplate(name string, data any) (string, error) {
 	return renderPromptTemplateSource(name, string(raw), data)
 }
 
-func renderEmbeddedOrUserPrompt(name string, data any) string {
+func renderEmbeddedOrUserPromptWithError(name string, data any) (string, error) {
 	out, err := RenderPromptTemplate(name, data)
 	if err != nil {
-		panic(fmt.Sprintf("coordinator: failed to render prompt template %q: %v", name, err))
+		return "", fmt.Errorf("coordinator: failed to render prompt template %q: %w", name, err)
+	}
+	return out, nil
+}
+
+func renderEmbeddedOrUserPrompt(name string, data any) string {
+	out, err := renderEmbeddedOrUserPromptWithError(name, data)
+	if err != nil {
+		log.Printf("vernier: %v", err)
+		return ""
 	}
 	return out
 }

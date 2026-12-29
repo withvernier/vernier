@@ -1,0 +1,87 @@
+{
+  "manifest_version": 1,
+  "id": "vrn-plugin-confluence",
+  "name": "Vernier Confluence Server/DC Plugin",
+  "version": "1.0.0",
+  "description": "Out-of-process Confluence Server/Data Center REST v1 plugin providing RAG sources, agent tools, comment publishing, and Signal v1 inbound polling",
+  "capabilities": [
+    "source.provide",
+    "tools.provide",
+    "comment.publish",
+    "signal.confluence"
+  ],
+  "permissions": {
+    "secrets": [
+      "api_token"
+    ]
+  },
+  "config_schema": {
+    "fields": [
+      {
+        "name": "base_url",
+        "type": "url",
+        "description": "Confluence Server/Data Center HTTPS base URL (optional context path, no credentials or query parameters)",
+        "required": true
+      },
+      {
+        "name": "space_keys",
+        "type": "string_list",
+        "description": "Optional Confluence space keys for default listing and inbound polling",
+        "max_length": 64
+      },
+      {
+        "name": "cql_filter",
+        "type": "string",
+        "description": "Optional additional CQL filter appended to inbound update polling queries",
+        "max_length": 512
+      },
+      {
+        "name": "poll_enabled",
+        "type": "bool",
+        "description": "Enable automatic inbound Confluence updates polling in Desk",
+        "default": true
+      },
+      {
+        "name": "include_comments",
+        "type": "bool",
+        "description": "Include page comments during inbound update polling",
+        "default": true
+      },
+      {
+        "name": "poll_interval_seconds",
+        "type": "int",
+        "description": "Polling interval in seconds for inbound Confluence updates synchronization",
+        "default": 60,
+        "min": 5,
+        "max": 3600
+      },
+      {
+        "name": "timeout_seconds",
+        "type": "int",
+        "description": "Per-request HTTP timeout in seconds",
+        "default": 15,
+        "min": 1,
+        "max": 120
+      },
+      {
+        "name": "retry_budget_seconds",
+        "type": "int",
+        "description": "Total retry time budget in seconds for safe pre-write, HTTP 429, and HTTP 503 retries",
+        "default": 8,
+        "min": 1,
+        "max": 60
+      },
+      {
+        "name": "api_token",
+        "type": "string",
+        "description": "Confluence Server/Data Center Personal Access Token (PAT) supplied exclusively via the secrets channel",
+        "required": true,
+        "secret": true,
+        "min_length": 1,
+        "max_length": 4096
+      }
+    ]
+  },
+  "min_protocol": 1,
+  "max_protocol": 1
+}

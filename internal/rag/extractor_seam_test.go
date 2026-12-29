@@ -188,16 +188,19 @@ func TestBuiltinBinaryExtractorParityWithExtract(t *testing.T) {
 	}
 
 	docxBytes := buildSyntheticDOCX(t)
-	wantDOCX, err := Extract(ctx, "docs/b.docx", docxBytes, ExtractOptions{})
-	if err != nil {
-		t.Fatalf("Extract(.docx) error = %v", err)
+	if _, err := Extract(ctx, "docs/b.docx", docxBytes, ExtractOptions{}); !errors.Is(err, ErrBinaryExtractorUnavailable) {
+		t.Fatalf("Extract(.docx) without plugin = %v, want ErrBinaryExtractorUnavailable", err)
 	}
-	gotDOCX, err := DefaultBinaryExtractor().ExtractBinary(ctx, "docs/b.docx", docxBytes, ExtractOptions{})
-	if err != nil {
-		t.Fatalf("BuiltinBinaryExtractor(.docx) error = %v", err)
+	if _, err := DefaultBinaryExtractor().ExtractBinary(ctx, "docs/b.docx", docxBytes, ExtractOptions{}); !errors.Is(err, ErrBinaryExtractorUnavailable) {
+		t.Fatalf("BuiltinBinaryExtractor(.docx) without plugin = %v, want ErrBinaryExtractorUnavailable", err)
 	}
-	if gotDOCX.Title != wantDOCX.Title || gotDOCX.Markdown != wantDOCX.Markdown {
-		t.Fatalf("DOCX parity mismatch:\ngot:  %+v\nwant: %+v", gotDOCX, wantDOCX)
+	docxPlugin := &stubBinaryExtractor{
+		exts: map[string]bool{".docx": true},
+		doc:  finalizeDoc("b", "# b\n\nPlugin DOCX\n"),
+	}
+	gotDOCX, err := Extract(ctx, "docs/b.docx", docxBytes, ExtractOptions{BinaryExtractor: docxPlugin})
+	if err != nil || gotDOCX.Title != "b" || !strings.Contains(gotDOCX.Markdown, "Plugin DOCX") {
+		t.Fatalf("Extract(.docx) via plugin seam = (%+v, %v)", gotDOCX, err)
 	}
 
 	if _, err := DefaultBinaryExtractor().ExtractBinary(ctx, "docs/c.bin", []byte("x"), ExtractOptions{}); !errors.Is(err, ErrUnsupportedFormat) {
