@@ -263,6 +263,7 @@ relations:
   - {from: agent, to: processenv, label: "Использует типизированный IPC-контракт окружения internal/processenv"}
   - {from: desk, to: processenv, label: "Использует типизированный IPC-контракт окружения internal/processenv"}
   - {from: coordinator, to: processenv, label: "Использует типизированный IPC-контракт окружения internal/processenv"}
+  - {from: skill-catalog, to: security, label: "Локализует структурированные ошибки internal/errx по коду и категории"}
 traces:
   - {component: coord, file: internal/desk/coord/autonomy.go, symbol: EvaluateAutonomyGate, test: internal/desk/coord/autonomy_test.go#TestAutonomyGateRejectsUnsafeDecisions}
   - {component: merge, file: internal/desk/merge/batch.go, symbol: SelectBatchPlans, test: internal/desk/merge/batch_test.go#TestSelectBatchPlans}
@@ -388,3 +389,5 @@ traces:
   - {component: processenv, file: internal/processenv/builders.go, symbol: BuildPluginEnv, test: internal/processenv/processenv_test.go#TestBuildAndParsePluginEnvZeroTrust}
   - {component: security, file: internal/errx/errors.go, symbol: PublicMessage, test: internal/errx/errors_test.go#TestPublicMessage}
   - {component: security, file: internal/errx/errors.go, symbol: WrapSentinel, test: internal/errx/errors_test.go#TestWrapSentinelAndErrorsIs}
+  - {component: skill-catalog, file: internal/i18n/errors.go, symbol: LocalizeError, test: internal/i18n/errors_test.go#TestLocalizeErrorFailClosedAndFallback}
+  - {component: skill-catalog, file: internal/i18n/errors.go, symbol: LocalizePublicError, test: internal/i18n/errors_test.go#TestLocalizePublicErrorCodeParamsAndFailClosed}
