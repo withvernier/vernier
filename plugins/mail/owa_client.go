@@ -16,8 +16,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Azure/go-ntlmssp"
-
 	"vernier/pkg/pluginapi"
 )
 
@@ -99,7 +97,7 @@ func NewOWAClient(cfg Config) (*OWAClient, error) {
 		http: &http.Client{
 			Timeout:   timeout,
 			Jar:       jar,
-			Transport: ntlmssp.Negotiator{RoundTripper: tr},
+			Transport: newOWARoundTripper(tr),
 			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 				// Handle 302 languageselection explicitly and never follow cross-host redirects.
 				return http.ErrUseLastResponse
@@ -146,14 +144,14 @@ func (c *OWAClient) endpointURL(pathAndQuery string) string {
 	return base + pathAndQuery
 }
 
-func (c *OWAClient) doRaw(ctx context.Context, method, pathAndQuery string, body []byte, headers map[string]string, retry401 bool) (int, []byte, error) {
+func (c *OWAClient) doRaw(ctx context.Context, method, pathAndQuery string, body []byte, headers map[string]string, retry401 bool) (owaRawResponse, error) {
 	var bodyReader io.Reader
 	if body != nil {
 		bodyReader = bytes.NewReader(body)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.endpointURL(pathAndQuery), bodyReader)
 	if err != nil {
-		return 0, nil, &APIError{Kind: ErrorKindUpstream, Message: "не удалось сформировать HTTP-запрос OWA"}
+		return owaRawResponse{}, &APIError{Kind: ErrorKindUpstream, Message: "не удалось сформировать HTTP-запрос OWA"}
 	}
 	if body != nil {
 		bodyCopy := bytes.Clone(body)
@@ -170,62 +168,64 @@ func (c *OWAClient) doRaw(ctx context.Context, method, pathAndQuery string, body
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return 0, nil, err
+		if errors.Is(err, context.Canceled) {
+			return owaRawResponse{}, err
 		}
-		return 0, nil, &APIError{Kind: ErrorKindUpstream, Message: "ошибка соединения с OWA"}
+		return owaRawResponse{}, classifyOWATransportError(err, "соединения с OWA", 0, c.cfg.Password)
 	}
 	defer resp.Body.Close()
 
 	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxServiceRespBytes+1))
 	if readErr != nil {
-		return resp.StatusCode, nil, &APIError{Kind: ErrorKindUpstream, StatusCode: resp.StatusCode, Message: "ошибка чтения ответа OWA"}
+		if errors.Is(readErr, context.Canceled) {
+			return owaRawResponse{}, readErr
+		}
+		return owaRawResponse{StatusCode: resp.StatusCode, Location: resp.Header.Get("Location")},
+			classifyOWATransportError(readErr, "чтения ответа OWA", resp.StatusCode, c.cfg.Password)
 	}
 	if len(raw) > maxServiceRespBytes {
-		return resp.StatusCode, nil, &APIError{Kind: ErrorKindLimit, StatusCode: resp.StatusCode, Message: "ответ OWA превышает допустимый размер"}
+		return owaRawResponse{StatusCode: resp.StatusCode}, &APIError{Kind: ErrorKindLimit, StatusCode: resp.StatusCode, Message: "ответ OWA превышает допустимый размер"}
 	}
 	if resp.StatusCode == http.StatusUnauthorized && retry401 {
 		// Exchange frontends behind load balancers occasionally drop NTLM before the challenge step.
 		return c.doRaw(ctx, method, pathAndQuery, body, headers, false)
 	}
-	return resp.StatusCode, raw, nil
+	return owaRawResponse{
+		StatusCode: resp.StatusCode,
+		Body:       raw,
+		Location:   resp.Header.Get("Location"),
+	}, nil
 }
 
 func (c *OWAClient) loginLocked(ctx context.Context) error {
-	code, _, err := c.doRaw(ctx, http.MethodGet, "/owa/", nil, nil, true)
-	if err != nil {
-		return err
-	}
-	if code == http.StatusFound {
-		if _, _, err := c.doRaw(ctx, http.MethodGet, "/owa/languageselection.aspx", nil, nil, true); err != nil {
-			return err
-		}
-		form := url.Values{
-			"destination":             {""},
-			"localeName":              {c.cfg.Locale},
-			"tzid":                    {c.cfg.Timezone},
-			"saveLanguageAndTimezone": {"1"},
-			owaCanaryCookieName:       {c.canaryLocked()},
-		}
-		_, _, err = c.doRaw(ctx, http.MethodPost, "/owa/lang.owa", []byte(form.Encode()), map[string]string{
-			"Content-Type": "application/x-www-form-urlencoded",
-		}, true)
+	currentPath := "/owa/"
+	langSubmitted := false
+	visited := map[string]struct{}{currentPath: {}}
+	var lastCode int
+	var lastLoc string
+
+	for hop := 0; hop <= maxLoginRedirects; hop++ {
+		res, err := c.doRaw(ctx, http.MethodGet, currentPath, nil, nil, true)
 		if err != nil {
 			return err
 		}
-		code, _, err = c.doRaw(ctx, http.MethodGet, "/owa/", nil, nil, true)
+		lastCode, lastLoc = res.StatusCode, res.Location
+		if res.StatusCode == http.StatusOK {
+			if c.canaryLocked() != "" {
+				return nil
+			}
+			break
+		}
+		if !isRedirectStatus(res.StatusCode) {
+			break
+		}
+		nextPath, err := c.handleLoginRedirectLocked(ctx, currentPath, res, hop, &langSubmitted, &visited)
 		if err != nil {
 			return err
 		}
+		currentPath = nextPath
 	}
-	if code != http.StatusOK || c.canaryLocked() == "" {
-		kind := ErrorKindUpstream
-		if code == http.StatusUnauthorized || code == http.StatusForbidden {
-			kind = ErrorKindAuth
-		}
-		return &APIError{Kind: kind, StatusCode: code, Message: "не удалось открыть сессию OWA и получить X-OWA-CANARY"}
-	}
-	return nil
+	return formatLoginDiagnosticError("", lastCode, lastLoc, c.canaryLocked() != "", "", c.cfg.Password)
 }
 
 func (c *OWAClient) ensureCanary(ctx context.Context) (string, error) {
@@ -268,7 +268,7 @@ func (c *OWAClient) serviceCallAttempt(ctx context.Context, action string, body 
 	if err != nil {
 		return nil, fmt.Errorf("marshal owa request: %w", err)
 	}
-	code, raw, err := c.doRaw(ctx, http.MethodPost, "/owa/service.svc?action="+url.QueryEscape(action), reqBytes, map[string]string{
+	res, err := c.doRaw(ctx, http.MethodPost, "/owa/service.svc?action="+url.QueryEscape(action), reqBytes, map[string]string{
 		"Action":              action,
 		owaCanaryCookieName:   canary,
 		"Content-Type":        "application/json; charset=UTF-8",
@@ -277,6 +277,7 @@ func (c *OWAClient) serviceCallAttempt(ctx context.Context, action string, body 
 	if err != nil {
 		return nil, err
 	}
+	code, raw := res.StatusCode, res.Body
 	if code != http.StatusOK {
 		if retrySession && isSessionExpiredStatus(code) {
 			c.sessionMu.Lock()
