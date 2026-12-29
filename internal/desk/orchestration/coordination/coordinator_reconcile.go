@@ -142,22 +142,48 @@ func (c *Engine) refreshLocked(ctx context.Context, triggerKind string) (refresh
 	if err := q.CoordinatorDeleteStalePending(ctx, keepKeys); err != nil {
 		return refreshOutcome{}, err
 	}
-	dispatcher := c.Dispatcher()
-	manualCount := countManualActiveRuns(activeDispatches, report.Active)
-	changed, launches, err := dispatcher.SyncCompatibleDeferred(ctx, q, settings, compatible, taskByKey, triggerKind, snap.Rev, manualCount)
-	if err != nil {
-		return refreshOutcome{}, err
-	}
+	return syncDeferredOutcome(
+		ctx, c.Dispatcher(), q, settings, compatible, taskByKey,
+		triggerKind, snap.Rev, report.Active, activeDispatches,
+	)
+}
+
+func syncDeferredOutcome(
+	ctx context.Context, dispatcher coord.Dispatcher, q *dbgen.Queries, settings dbgen.CoordinatorSetting,
+	compatible []schedule.Part, taskByKey map[string]schedule.Task, triggerKind string, rev int64,
+	reportActive []schedule.Active, activeDispatches []dbgen.CoordinatorDispatch,
+) (refreshOutcome, error) {
+	manualCount := countManualActiveRuns(activeDispatches, reportActive)
+	changed, launches, err := dispatcher.SyncCompatibleDeferred(ctx, q, settings, compatible, taskByKey, triggerKind, rev, manualCount)
 	return refreshOutcome{
 		changed:    changed,
-		rev:        snap.Rev,
-		active:     report.Active,
+		rev:        rev,
+		active:     reportActive,
 		dispatcher: dispatcher,
 		launches:   launches,
-	}, nil
+	}, err
+}
+
+func (c *Engine) refreshWith(
+	ctx context.Context, q *dbgen.Queries, triggerKind string,
+	runLocked func(context.Context, string) (refreshOutcome, error),
+) (CoordinatorStatusResponse, error) {
+	out, err := runLocked(ctx, triggerKind)
+	if len(out.launches) > 0 {
+		launchPendingDispatches(ctx, out.dispatcher, q, out.launches)
+	}
+	if out.changed && c.app != nil {
+		c.app.PublishEvent(StreamEvent{Rev: out.rev, Kind: "coordinator", Private: true})
+	}
+	if err != nil || out.skipped {
+		return CoordinatorStatusResponse{}, err
+	}
+	return c.status(ctx, out.active, true)
 }
 
 // launchPendingDispatches starts previously reserved queued dispatches outside Engine.refreshMu.
+// When ctx is explicitly canceled, reserved queued dispatches are finalized as stopped so they
+// do not leak queued slots or burn part_retry_cap.
 func launchPendingDispatches(ctx context.Context, d coord.Dispatcher, q *dbgen.Queries, launches []coord.PendingDispatchLaunch) {
 	for _, item := range launches {
 		checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
@@ -167,6 +193,17 @@ func launchPendingDispatches(ctx context.Context, d coord.Dispatcher, q *dbgen.Q
 			continue
 		}
 		pgops.LogNonFatalErrf(err, "coordinator.launch_pending.get_dispatch(id=%d)", item.Row.ID)
+		if errors.Is(ctx.Err(), context.Canceled) {
+			finishCtx, finishCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			_, finErr := q.CoordinatorFinishDispatch(finishCtx, dbgen.CoordinatorFinishDispatchParams{
+				ID:           item.Row.ID,
+				Status:       coordinator.DispatchStopped,
+				ErrorMessage: "запуск отменён до старта процесса: " + ctx.Err().Error(),
+			})
+			finishCancel()
+			pgops.LogNonFatalErrf(finErr, "coordinator.launch_pending.finish_canceled(id=%d)", item.Row.ID)
+			continue
+		}
 		d.StartViaSupervisor(ctx, q, d.Supervisor, item.Row, item.Profile, item.HasProfile)
 	}
 }

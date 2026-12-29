@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"strings"
-	"syscall"
 	"time"
 
 	"vernier/internal/coordinator"
@@ -542,15 +541,6 @@ func pinPendingStack(ctx context.Context, sup Supervisor, p schedule.Part, param
 	}
 	params.BaseRef, params.StackBaseSha, params.StackBaseBranch = sha, sha, ""
 	return nil
-}
-
-// An exhausted host resource before launch is not a failed agent attempt.
-// The existing launch breaker still limits attempts on an unhealthy host.
-func preLaunchStatus(cause error) string {
-	if errors.Is(cause, syscall.ENOSPC) || strings.Contains(strings.ToLower(cause.Error()), "no space left on device") {
-		return coordinator.DispatchStopped
-	}
-	return coordinator.DispatchFailed
 }
 
 // PendingDispatchLaunch holds an approved queued dispatch awaiting launch outside Engine.refreshMu.
