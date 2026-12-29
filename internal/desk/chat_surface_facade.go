@@ -340,27 +340,22 @@ func (f appChatSurfaceFacade) ConsumeReloadNotification(ctx context.Context) (*p
 	branch, shortSHA := readRepoGitHead(ctx, repoPath, cmp.Or(m.Branch, repo.Branch))
 	return &plugindesk.ChatReloadNotification{Project: cmp.Or(strings.TrimSpace(m.Project), projectDisplayName(proj, repo)), Branch: cmp.Or(branch, m.Branch), ShortSHA: cmp.Or(shortSHA, m.ShortSHA), Success: m.Status != "failed", Detail: strings.TrimSpace(m.Detail)}, nil
 }
-func writeChatReloadMarker(path string, m chatReloadMarker) error {
-	data, err := json.Marshal(m)
-	if err = cmp.Or(err, os.MkdirAll(filepath.Dir(path), 0o700)); err != nil {
-		return err
-	}
-	return os.WriteFile(path, data, 0o600)
-}
 func (f appChatSurfaceFacade) RunDeveloperCommand(ctx context.Context, action, target string, redaction pluginapi.NotifyRedactionMode) (plugindesk.ChatSemanticMessage, error) {
 	q, err := chatDeskQueries(f.app)
 	if err != nil {
 		return plugindesk.ChatSemanticMessage{}, err
 	}
 	fn := map[string]func() (plugindesk.ChatSemanticMessage, error){
-		"fleet":         func() (plugindesk.ChatSemanticMessage, error) { return f.devFleetMD(ctx, q, redaction) },
-		"logs":          func() (plugindesk.ChatSemanticMessage, error) { return f.devLogsMD(ctx, q, target, redaction) },
-		"doctor":        func() (plugindesk.ChatSemanticMessage, error) { return f.devDoctorMD(ctx, q) },
-		"git":           func() (plugindesk.ChatSemanticMessage, error) { return f.devGitMD(ctx, redaction) },
-		"breaker":       func() (plugindesk.ChatSemanticMessage, error) { return f.devBreakerMD(ctx, q) },
-		"retry":         func() (plugindesk.ChatSemanticMessage, error) { return f.devRetryMD(ctx, q, target) },
-		"prune":         func() (plugindesk.ChatSemanticMessage, error) { return f.devPruneMD(ctx, q, false) },
-		"prune:confirm": func() (plugindesk.ChatSemanticMessage, error) { return f.devPruneMD(ctx, q, true) },
+		"fleet":           func() (plugindesk.ChatSemanticMessage, error) { return f.devFleetMD(ctx, q, redaction) },
+		"logs":            func() (plugindesk.ChatSemanticMessage, error) { return f.devLogsMD(ctx, q, target, redaction) },
+		"doctor":          func() (plugindesk.ChatSemanticMessage, error) { return f.devDoctorMD(ctx, q) },
+		"git":             func() (plugindesk.ChatSemanticMessage, error) { return f.devGitMD(ctx, redaction) },
+		"breaker":         func() (plugindesk.ChatSemanticMessage, error) { return f.devBreakerMD(ctx, q) },
+		"retry":           func() (plugindesk.ChatSemanticMessage, error) { return f.devRetryMD(ctx, q, target) },
+		"prune":           func() (plugindesk.ChatSemanticMessage, error) { return f.devPruneMD(ctx, q, false) },
+		"prune:confirm":   func() (plugindesk.ChatSemanticMessage, error) { return f.devPruneMD(ctx, q, true) },
+		"cleanup":         func() (plugindesk.ChatSemanticMessage, error) { return devCleanupMD(ctx, f.app, true) },
+		"cleanup:confirm": func() (plugindesk.ChatSemanticMessage, error) { return devCleanupMD(ctx, f.app, false) },
 	}[strings.ToLower(strings.TrimSpace(action))]
 	if fn == nil {
 		return plugindesk.ChatSemanticMessage{}, plugindesk.ErrChatActionUnsupported

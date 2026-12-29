@@ -110,3 +110,67 @@ func TestRuntimeConfigRejectsUnsafePath(t *testing.T) {
 		t.Fatal("symlink")
 	}
 }
+
+func TestRuntimeConfigDiskCleanupDefaultsAndOverrides(t *testing.T) {
+	path := testHome(t)
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() defaults error = %v", err)
+	}
+	if !cfg.DiskCleanup.Enabled || cfg.DiskCleanup.ThresholdMB != 5120 || cfg.DiskCleanup.Cooldown != 30*time.Minute {
+		t.Fatalf("unexpected default DiskCleanup = %+v", cfg.DiskCleanup)
+	}
+
+	if err := os.WriteFile(path, []byte(`disk_cleanup:
+  enabled: false
+  threshold_mb: 2048
+  cooldown: 15m
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load() override error = %v", err)
+	}
+	if cfg.DiskCleanup.Enabled || cfg.DiskCleanup.ThresholdMB != 2048 || cfg.DiskCleanup.Cooldown != 15*time.Minute {
+		t.Fatalf("unexpected overridden DiskCleanup = %+v", cfg.DiskCleanup)
+	}
+	if cfg.Sources["disk_cleanup.threshold_mb"] != "runtime.yaml" {
+		t.Fatalf("expected runtime.yaml source, got %q", cfg.Sources["disk_cleanup.threshold_mb"])
+	}
+
+	// Partial override preserves remaining defaults.
+	if err := os.WriteFile(path, []byte(`disk_cleanup:
+  threshold_mb: 8192
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load() partial override error = %v", err)
+	}
+	if !cfg.DiskCleanup.Enabled || cfg.DiskCleanup.ThresholdMB != 8192 || cfg.DiskCleanup.Cooldown != 30*time.Minute {
+		t.Fatalf("unexpected partial DiskCleanup = %+v", cfg.DiskCleanup)
+	}
+}
+
+func TestRuntimeConfigDiskCleanupValidation(t *testing.T) {
+	testHome(t)
+	invalidCases := []string{
+		"disk_cleanup: {threshold_mb: 0}",
+		"disk_cleanup: {threshold_mb: -10}",
+		"disk_cleanup: {threshold_mb: 2000000}",
+		"disk_cleanup: {cooldown: 0s}",
+		"disk_cleanup: {cooldown: -5m}",
+		"disk_cleanup: {cooldown: 500ms}",
+		"disk_cleanup: {cooldown: 200h}",
+		"disk_cleanup: {enabled: null}",
+		"disk_cleanup: {unknown_field: true}",
+	}
+	for _, raw := range invalidCases {
+		if _, err := parse([]byte(raw), ""); err == nil {
+			t.Errorf("expected error for invalid disk_cleanup config %q, got nil", raw)
+		}
+	}
+}

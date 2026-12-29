@@ -51,7 +51,7 @@ func parseDeveloperSlash(ev *InboundEvent, arg string) *InboundEvent {
 	}
 	sub := strings.ToLower(fields[0])
 	switch sub {
-	case "on", "off", "fleet", "doctor", "git", "breaker", "prune":
+	case "on", "off", "fleet", "doctor", "git", "breaker", "prune", "cleanup":
 		if len(fields) != 1 {
 			return nil
 		}
@@ -117,12 +117,12 @@ func ParseDeveloperCallback(data string) (action, target string, ok bool) {
 			return "", "", false
 		}
 		return parts[0], id, true
-	case "prune":
+	case "prune", "cleanup":
 		if len(parts) == 1 {
-			return "prune", "", true
+			return parts[0], "", true
 		}
 		if parts[1] == "confirm" || parts[1] == "cancel" {
-			return "prune:" + parts[1], "", true
+			return parts[0] + ":" + parts[1], "", true
 		}
 		return "", "", false
 	default:
@@ -155,6 +155,7 @@ func BuildDeveloperPanelKeyboard(enabled bool) *InlineKeyboardMarkup {
 			},
 			{
 				{Text: "🧹 Prune worktrees", CallbackData: DeveloperCallbackPrefix + "prune"},
+				{Text: "🧼 Cleanup", CallbackData: DeveloperCallbackPrefix + "cleanup"},
 			},
 		},
 	}
@@ -172,6 +173,18 @@ func BuildDeveloperPruneConfirmKeyboard() *InlineKeyboardMarkup {
 	}
 }
 
+// BuildDeveloperCleanupConfirmKeyboard builds inline Confirm/Cancel buttons for disk cleanup.
+func BuildDeveloperCleanupConfirmKeyboard() *InlineKeyboardMarkup {
+	return &InlineKeyboardMarkup{
+		InlineKeyboard: [][]InlineKeyboardButton{
+			{
+				{Text: "✅ Подтвердить cleanup", CallbackData: DeveloperCallbackPrefix + "cleanup:confirm"},
+				{Text: "❌ Отмена", CallbackData: DeveloperCallbackPrefix + "cleanup:cancel"},
+			},
+		},
+	}
+}
+
 func (r *InboundRouter) routeDeveloperCallback(ctx context.Context, updateID int64, cb *CallbackQuery, chatID, userID string) (*InboundEvent, bool, error) {
 	action, target, ok := ParseDeveloperCallback(cb.Data)
 	if !ok {
@@ -184,7 +197,7 @@ func (r *InboundRouter) routeDeveloperCallback(ctx context.Context, updateID int
 		return nil, true, nil
 	}
 	if !r.deferCallbackAck && r.bot != nil {
-		if action == "prune:confirm" || action == "prune:cancel" {
+		if action == "prune:confirm" || action == "prune:cancel" || action == "cleanup:confirm" || action == "cleanup:cancel" {
 			_ = r.bot.ClearReplyMarkup(ctx, chatID, cb.Message.MessageID)
 		}
 		_ = r.bot.AnswerCallbackQuery(ctx, cb.ID, developerCallbackAckText(action))
@@ -219,6 +232,10 @@ func developerCallbackAckText(action string) string {
 		return "Очистка worktree отменена"
 	case "prune:confirm":
 		return "Выполняю очистку worktree…"
+	case "cleanup:cancel":
+		return "Очистка диска отменена"
+	case "cleanup:confirm":
+		return "Выполняю очистку диска…"
 	case "on":
 		return "Включаю режим разработчика…"
 	case "off":

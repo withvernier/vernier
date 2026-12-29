@@ -58,6 +58,8 @@ func TestDeveloperCmdSlashParsing(t *testing.T) {
 		{13, "/developer retry VRN-42", "retry", "VRN-42", "retry VRN-42"},
 		{14, "/developer breaker", "breaker", "", "breaker"},
 		{15, "/developer prune", "prune", "", "prune"},
+		{16, "/developer cleanup", "cleanup", "", "cleanup"},
+		{17, "/developer@VernierBot cleanup", "cleanup", "", "cleanup"},
 	}
 	for _, tc := range valid {
 		ev, err := router.RouteUpdate(context.Background(), TelegramUpdate{
@@ -86,6 +88,8 @@ func TestDeveloperCmdSlashParsing(t *testing.T) {
 		"/developer git status",
 		"/developer breaker reset",
 		"/developer prune --force",
+		"/developer cleanup --force",
+		"/developer cleanup confirm",
 		"/developer logs a b",
 		"/developer logs ../secret",
 		"/developer logs --all",
@@ -129,6 +133,9 @@ func TestDeveloperCmdCallbackParsingAndKeyboards(t *testing.T) {
 		{"dev:prune", "prune", ""},
 		{"dev:prune:confirm", "prune:confirm", ""},
 		{"dev:prune:cancel", "prune:cancel", ""},
+		{"dev:cleanup", "cleanup", ""},
+		{"dev:cleanup:confirm", "cleanup:confirm", ""},
+		{"dev:cleanup:cancel", "cleanup:cancel", ""},
 	}
 	for _, tc := range valid {
 		act, target, ok := ParseDeveloperCallback(tc.raw)
@@ -150,6 +157,8 @@ func TestDeveloperCmdCallbackParsingAndKeyboards(t *testing.T) {
 		"dev:breaker:trip",
 		"dev:prune:force",
 		"dev:prune:confirm:extra",
+		"dev:cleanup:force",
+		"dev:cleanup:confirm:extra",
 		"dev:logs:",
 		"dev:logs:../etc",
 		"dev:logs:--all",
@@ -189,6 +198,16 @@ func TestDeveloperCmdCallbackParsingAndKeyboards(t *testing.T) {
 	for _, btn := range pruneKB.InlineKeyboard[0] {
 		if _, _, ok := ParseDeveloperCallback(btn.CallbackData); !ok {
 			t.Fatalf("prune button %q failed ParseDeveloperCallback", btn.CallbackData)
+		}
+	}
+
+	cleanupKB := BuildDeveloperCleanupConfirmKeyboard()
+	if cleanupKB == nil || len(cleanupKB.InlineKeyboard) != 1 || len(cleanupKB.InlineKeyboard[0]) != 2 {
+		t.Fatalf("unexpected cleanup confirm keyboard: %+v", cleanupKB)
+	}
+	for _, btn := range cleanupKB.InlineKeyboard[0] {
+		if _, _, ok := ParseDeveloperCallback(btn.CallbackData); !ok {
+			t.Fatalf("cleanup button %q failed ParseDeveloperCallback", btn.CallbackData)
 		}
 	}
 }
@@ -257,9 +276,36 @@ func TestDeveloperCmdCallbackRouting(t *testing.T) {
 		t.Fatalf("immediate dev:prune:cancel callback = (%+v, %v)", evPruneCancel, err)
 	}
 
+	evCleanupCancel, err := immRouter.RouteUpdate(context.Background(), TelegramUpdate{
+		UpdateID: 13,
+		CallbackQuery: &CallbackQuery{
+			ID:      "cb-dev-4",
+			From:    BotUser{ID: 86481605},
+			Message: &Message{MessageID: 43, Chat: Chat{ID: 86481605, Type: "private"}},
+			Data:    "dev:cleanup:cancel",
+		},
+	})
+	if err != nil || evCleanupCancel == nil || evCleanupCancel.Command != DeveloperCallbackCommandName ||
+		evCleanupCancel.Action != "cleanup:cancel" || evCleanupCancel.Text != "cleanup:cancel" || evCleanupCancel.CallbackData != "dev:cleanup:cancel" {
+		t.Fatalf("immediate dev:cleanup:cancel callback = (%+v, %v)", evCleanupCancel, err)
+	}
+	evCleanupConfirm, err := immRouter.RouteUpdate(context.Background(), TelegramUpdate{
+		UpdateID: 14,
+		CallbackQuery: &CallbackQuery{
+			ID:      "cb-dev-5",
+			From:    BotUser{ID: 86481605},
+			Message: &Message{MessageID: 44, Chat: Chat{ID: 86481605, Type: "private"}},
+			Data:    "dev:cleanup:confirm",
+		},
+	})
+	if err != nil || evCleanupConfirm == nil || evCleanupConfirm.Command != DeveloperCallbackCommandName ||
+		evCleanupConfirm.Action != "cleanup:confirm" || evCleanupConfirm.Text != "cleanup:confirm" || evCleanupConfirm.CallbackData != "dev:cleanup:confirm" {
+		t.Fatalf("immediate dev:cleanup:confirm callback = (%+v, %v)", evCleanupConfirm, err)
+	}
+
 	answered, cleared := stats()
-	if cleared != 1 || len(answered) != 1 {
-		t.Fatalf("expected 1 clear and 1 callback answer, got cleared=%d answered=%v", cleared, answered)
+	if cleared != 3 || len(answered) != 3 {
+		t.Fatalf("expected 3 clears and 3 callback answers, got cleared=%d answered=%v", cleared, answered)
 	}
 }
 
@@ -274,7 +320,7 @@ func TestDeveloperCmdCallbackFailClosedPolicy(t *testing.T) {
 		AllowRemoteDecisions: false,
 		PollTimeoutSeconds:   25,
 	}, bot)
-	for i, data := range []string{"dev:toggle", "dev:prune:confirm"} {
+	for i, data := range []string{"dev:toggle", "dev:prune:confirm", "dev:cleanup:confirm"} {
 		evBlocked, err := disabledRouter.RouteUpdate(context.Background(), TelegramUpdate{
 			UpdateID: int64(20 + i),
 			CallbackQuery: &CallbackQuery{
@@ -330,8 +376,8 @@ func TestDeveloperCmdCallbackFailClosedPolicy(t *testing.T) {
 	}
 
 	answered, cleared := stats()
-	if cleared != 0 || len(answered) != 3 {
-		t.Fatalf("expected 0 clears and 3 refusal answers, got cleared=%d answered=%v", cleared, answered)
+	if cleared != 0 || len(answered) != 4 {
+		t.Fatalf("expected 0 clears and 4 refusal answers, got cleared=%d answered=%v", cleared, answered)
 	}
 }
 

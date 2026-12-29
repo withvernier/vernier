@@ -288,15 +288,15 @@ func BuildChatDeveloperPanelButtons(enabled bool) [][]pluginapi.ChatButton {
 		{chatBtn(tl, p+"toggle", ts), chatBtn("🟢 Вкл", p+"on", s), chatBtn("⚪ Выкл", p+"off", s)},
 		{chatBtn("🚢 Fleet", p+"fleet", s), chatBtn("📜 Logs", p+"logs", s), chatBtn("🩺 Doctor", p+"doctor", s)},
 		{chatBtn("🌿 Git", p+"git", s), chatBtn("⚡ Breaker", p+"breaker", pluginapi.ChatButtonStyleDanger), chatBtn("🔁 Retry", p+"retry", s)},
-		{chatBtn("🧹 Prune worktrees", p+"prune", s)},
+		{chatBtn("🧹 Prune worktrees", p+"prune", s), chatBtn("🧼 Cleanup", p+"cleanup", s)},
 	}
 }
 func BuildChatDeveloperPruneConfirmButtons() [][]pluginapi.ChatButton {
 	return [][]pluginapi.ChatButton{{chatBtn("✅ Подтвердить prune", chatActionPrefixDeveloper+"prune:confirm", pluginapi.ChatButtonStyleDanger), chatBtn("❌ Отмена", chatActionPrefixDeveloper+"prune:cancel", pluginapi.ChatButtonStyleSecondary)}}
 }
-
-// --- Semantic Markdown formatters (zero HTML, zero vendor markup) ---
-
+func BuildChatDeveloperCleanupConfirmButtons() [][]pluginapi.ChatButton {
+	return [][]pluginapi.ChatButton{{chatBtn("✅ Подтвердить cleanup", chatActionPrefixDeveloper+"cleanup:confirm", pluginapi.ChatButtonStyleDanger), chatBtn("❌ Отмена", chatActionPrefixDeveloper+"cleanup:cancel", pluginapi.ChatButtonStyleSecondary)}}
+}
 func FormatChatPendingMarkdown(cards []ChatActionCard, items []ChatPendingItem, redaction pluginapi.NotifyRedactionMode) string {
 	var cardLines []string
 	for _, c := range cards {

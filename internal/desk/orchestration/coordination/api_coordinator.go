@@ -74,6 +74,11 @@ type coordinatorLogsInput struct {
 	Tail int   `query:"tail" required:"false" doc:"Maximum trailing lines to return"`
 }
 type coordinatorLogsOutput struct{ Body CoordinatorLogsResponse }
+type coordinatorCleanupInput struct {
+	DryRunQuery bool                       `query:"dry_run" required:"false" doc:"Preview cleanup targets without deleting files or draining pool slots"`
+	Body        *CoordinatorCleanupRequest `required:"false"`
+}
+type coordinatorCleanupOutput struct{ Body CoordinatorCleanupResponse }
 
 func (a *Services) RegisterCoordinatorAPI(api huma.API, _ string) {
 	coord := a.CoordinatorEngine()
@@ -82,12 +87,50 @@ func (a *Services) RegisterCoordinatorAPI(api huma.API, _ string) {
 	errs := []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusInternalServerError}
 	a.registerAttentionAPI(api)
 	registerCoordinatorStatusRoutes(api, coord, errs)
+	registerCoordinatorCleanupRoutes(api, coord, errs)
 	registerCoordinatorDispatchRoutes(api, coord, errs)
 	registerCoordinatorLiveDiff(api, coord)
 	a.registerReviewSubthreadAPI(api)
 	registerCoordinatorRunnerRoutes(api, coord, errs)
 	a.registerCoordinatorChiefAPI(api, coord, errs)
 	a.registerCoordinatorAutonomyAPI(api, errs)
+	startCoordinatorDiskCleanupMonitor(coord)
+}
+
+func registerCoordinatorCleanupRoutes(api huma.API, coord *Engine, errs []int) {
+	huma.Register(api, huma.Operation{
+		OperationID:      "post-coordinator-cleanup",
+		Method:           http.MethodPost,
+		Path:             "/api/coordinator/cleanup",
+		Summary:          "Run or preview universal disk cleanup, orphan worktree pruning, and idle worktree pool draining (operator-admin only)",
+		MaxBodyBytes:     deskkit.MaxAPIBodyBytes,
+		SkipValidateBody: true,
+		Errors:           errs,
+	}, func(ctx context.Context, in *coordinatorCleanupInput) (*coordinatorCleanupOutput, error) {
+		if policy := runnerRemotePolicyFromContext(ctx); policy.ExtendWriteDeadline != nil {
+			_ = policy.ExtendWriteDeadline(coordinatorDryRunWriteTimeout + 15*time.Second)
+		}
+		sup, ok := coord.ResolveSupervisor().(*DeskCoordinatorSupervisor)
+		if !ok || sup == nil {
+			coord.EnsureDefaultSupervisor()
+			sup, _ = coord.ResolveSupervisor().(*DeskCoordinatorSupervisor)
+		}
+		if sup == nil {
+			return nil, huma.Error503ServiceUnavailable("супервизор координатора недоступен")
+		}
+		dryRun := in.DryRunQuery || (in.Body != nil && in.Body.DryRun)
+		res, err := sup.RunDiskCleanup(ctx, CoordinatorCleanupRequest{DryRun: dryRun})
+		return &coordinatorCleanupOutput{Body: res}, deskkit.MapAPIError(err)
+	})
+}
+
+func startCoordinatorDiskCleanupMonitor(coord *Engine) {
+	if coord == nil {
+		return
+	}
+	if sup, ok := coord.ResolveSupervisor().(*DeskCoordinatorSupervisor); ok && sup != nil {
+		sup.StartDiskCleanupMonitor(nil)
+	}
 }
 
 func mapDispatchErr(err error) error {

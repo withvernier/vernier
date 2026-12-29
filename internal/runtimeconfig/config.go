@@ -21,11 +21,20 @@ import (
 )
 
 const (
-	BackupInterval = 6 * time.Hour
-	BackupKeep     = 5
-	BackupTimeout  = 2 * time.Minute
-	MigrationIdle  = 15 * time.Minute
+	BackupInterval         = 6 * time.Hour
+	BackupKeep             = 5
+	BackupTimeout          = 2 * time.Minute
+	MigrationIdle          = 15 * time.Minute
+	DiskCleanupEnabled     = true
+	DiskCleanupThresholdMB = 5120
+	DiskCleanupCooldown    = 30 * time.Minute
 )
+
+type DiskCleanup struct {
+	Enabled     bool          `yaml:"enabled" koanf:"enabled" json:"enabled"`
+	ThresholdMB int           `yaml:"threshold_mb" koanf:"threshold_mb" json:"threshold_mb"`
+	Cooldown    time.Duration `yaml:"cooldown" koanf:"cooldown" json:"cooldown"`
+}
 
 type Backup struct {
 	Directory string        `yaml:"directory,omitempty" koanf:"directory" json:"directory,omitempty"`
@@ -60,6 +69,7 @@ type Integrations struct {
 
 type Config struct {
 	Backup       Backup            `yaml:"backup" koanf:"backup" json:"backup"`
+	DiskCleanup  DiskCleanup       `yaml:"disk_cleanup" koanf:"disk_cleanup" json:"disk_cleanup"`
 	Startup      Startup           `yaml:"startup" koanf:"startup" json:"startup"`
 	Integrations Integrations      `yaml:"integrations" koanf:"integrations" json:"integrations"`
 	Server       Server            `yaml:"server,omitempty" koanf:"server" json:"server,omitempty"`
@@ -76,7 +86,12 @@ type Config struct {
 
 func Defaults() Config {
 	return Config{
-		Backup:  Backup{Interval: BackupInterval, Keep: BackupKeep, Timeout: BackupTimeout},
+		Backup: Backup{Interval: BackupInterval, Keep: BackupKeep, Timeout: BackupTimeout},
+		DiskCleanup: DiskCleanup{
+			Enabled:     DiskCleanupEnabled,
+			ThresholdMB: DiskCleanupThresholdMB,
+			Cooldown:    DiskCleanupCooldown,
+		},
 		Startup: Startup{MigrationIdleTimeout: MigrationIdle},
 		Integrations: Integrations{
 			JiraTimeout: 5 * time.Second, JiraRetryBudget: 8 * time.Second, GitRemoteTimeout: time.Minute, PRTimeout: 10 * time.Second,
@@ -319,8 +334,21 @@ func checkBackup(b Backup) error {
 	return nil
 }
 
+func checkDiskCleanup(d DiskCleanup) error {
+	if d.ThresholdMB < 1 || d.ThresholdMB > 1<<20 {
+		return errors.New("disk_cleanup.threshold_mb: от 1 до 1048576")
+	}
+	if d.Cooldown < time.Second || d.Cooldown > 7*24*time.Hour {
+		return errors.New("disk_cleanup.cooldown: от 1s до 168h")
+	}
+	return nil
+}
+
 func validate(c Config) error {
 	if err := checkBackup(c.Backup); err != nil {
+		return err
+	}
+	if err := checkDiskCleanup(c.DiskCleanup); err != nil {
 		return err
 	}
 	if d := c.Startup.MigrationIdleTimeout; d < time.Second || d > 24*time.Hour || d%time.Millisecond != 0 {

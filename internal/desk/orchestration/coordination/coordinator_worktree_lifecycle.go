@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -47,6 +49,7 @@ func (s *DeskCoordinatorSupervisor) RecycleDispatchWorktree(ctx context.Context,
 	if s.isWorktreeActive(wtPath) {
 		return false
 	}
+	s.clearPendingWorktree(wtPath)
 	repo, err := s.ResolveDispatchRepo(repoKey)
 	if err != nil {
 		return false
@@ -78,7 +81,10 @@ func (s *DeskCoordinatorSupervisor) acquireDispatchWorktree(
 		}
 		return "", "", "", err
 	}
+	s.markWorktreePending(wtPath, branch)
+	s.TriggerAutoDiskCleanupAsync()
 	if expectedSHA := strings.TrimSpace(d.StackBaseSHA); expectedSHA != "" && baseSHA != expectedSHA {
+		s.clearPendingWorktree(wtPath)
 		if s.worktreePool != nil {
 			s.worktreePool.Release(ctx, repo.Path, wtPath, branch)
 		} else {
@@ -103,10 +109,42 @@ func (s *DeskCoordinatorSupervisor) PruneOrphanWorktrees(
 	if s == nil || q == nil || strings.TrimSpace(repo.Path) == "" {
 		return coord.PruneOrphansResult{}
 	}
-	protectedPaths, protectedBranches := s.activeWorktreeProtections()
-	bindings, err := q.HookListActiveBindings(ctx, dbgen.HookListActiveBindingsParams{})
+	protectedPaths, protectedBranches, preserveUnmerged, err := s.collectWorktreeProtections(ctx, q)
 	if err != nil {
 		return coord.PruneOrphansResult{}
+	}
+	pool := s.worktreePool
+	if pool == nil {
+		pool = coord.NewWorktreePool(runnerWorktreeRuntime{}, 0)
+	}
+	return pool.PruneOrphans(ctx, repo.Path, coord.OrphanPruneOptions{
+		ProtectedPaths:           protectedPaths,
+		ProtectedBranches:        protectedBranches,
+		PreserveUnmergedBranches: preserveUnmerged,
+		TargetBranch:             repo.Branch,
+		GraceWindow:              grace,
+		Now:                      s.diskCleanupNowFunc(),
+	})
+}
+
+func (s *DeskCoordinatorSupervisor) collectWorktreeProtections(
+	ctx context.Context, q *dbgen.Queries,
+) (protectedPaths, protectedBranches, preserveUnmerged map[string]struct{}, err error) {
+	protectedPaths, protectedBranches = s.activeWorktreeProtections()
+	pendingPaths, pendingBranches := s.pendingWorktreeProtections()
+	for k := range pendingPaths {
+		protectedPaths[k] = struct{}{}
+	}
+	for k := range pendingBranches {
+		protectedBranches[k] = struct{}{}
+	}
+	preserveUnmerged = make(map[string]struct{})
+	if q == nil {
+		return protectedPaths, protectedBranches, preserveUnmerged, nil
+	}
+	bindings, err := q.HookListActiveBindings(ctx, dbgen.HookListActiveBindingsParams{})
+	if err != nil {
+		return protectedPaths, protectedBranches, preserveUnmerged, err
 	}
 	for _, b := range bindings {
 		if key := canonicalWorktreePath(b.Root); key != "" {
@@ -118,12 +156,11 @@ func (s *DeskCoordinatorSupervisor) PruneOrphanWorktrees(
 	}
 	rows, err := q.CoordinatorListDispatches(ctx, priorPartWorktreeLookupLimit)
 	if err != nil {
-		return coord.PruneOrphansResult{}
+		return protectedPaths, protectedBranches, preserveUnmerged, err
 	}
-	preserveUnmerged := make(map[string]struct{})
 	for _, row := range rows {
 		br := strings.TrimPrefix(strings.TrimSpace(row.Branch), "refs/heads/")
-		if isActiveDispatchStatus(row.Status) {
+		if isActiveDispatchStatus(row.Status) || (row.Status == coordinator.DispatchStopped && row.InterruptedByRestart) {
 			if key := canonicalWorktreePath(row.WorktreePath); key != "" {
 				protectedPaths[key] = struct{}{}
 			}
@@ -136,17 +173,7 @@ func (s *DeskCoordinatorSupervisor) PruneOrphanWorktrees(
 			preserveUnmerged[br] = struct{}{}
 		}
 	}
-	pool := s.worktreePool
-	if pool == nil {
-		pool = coord.NewWorktreePool(runnerWorktreeRuntime{}, 0)
-	}
-	return pool.PruneOrphans(ctx, repo.Path, coord.OrphanPruneOptions{
-		ProtectedPaths:           protectedPaths,
-		ProtectedBranches:        protectedBranches,
-		PreserveUnmergedBranches: preserveUnmerged,
-		TargetBranch:             repo.Branch,
-		GraceWindow:              grace,
-	})
+	return protectedPaths, protectedBranches, preserveUnmerged, nil
 }
 
 func (s *DeskCoordinatorSupervisor) pruneOrphanWorktreesForRepo(repoPath string) {
@@ -163,7 +190,12 @@ func (s *DeskCoordinatorSupervisor) pruneOrphanWorktreesForRepo(repoPath string)
 }
 
 func (s *DeskCoordinatorSupervisor) recycleFinishedDispatchWorktree(ad *ActiveDispatch, status string) bool {
-	if s == nil || ad == nil || status != coordinator.DispatchCompleted || ad.resumed {
+	if s == nil || ad == nil {
+		return false
+	}
+	s.clearPendingWorktree(ad.worktreePath)
+	defer s.TriggerAutoDiskCleanupAsync()
+	if status != coordinator.DispatchCompleted || ad.resumed {
 		return false
 	}
 	if strings.TrimSpace(ad.repoPath) == "" || strings.TrimSpace(ad.worktreePath) == "" || strings.TrimSpace(ad.branch) == "" {
@@ -374,4 +406,68 @@ func canonicalWorktreePath(p string) string {
 		return filepath.Clean(resolved)
 	}
 	return filepath.Clean(trimmed)
+}
+
+func scanCoordWorktreeDirs(repoPath string, include func(wtKey string) bool) ([]string, map[string]int64) {
+	worktreesRoot := filepath.Join(repoPath, ".worktrees")
+	entries, err := os.ReadDir(worktreesRoot)
+	if err != nil {
+		return nil, nil
+	}
+	sizes, paths := make(map[string]int64), make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "coord-") {
+			continue
+		}
+		if wtKey := canonicalWorktreePath(filepath.Join(worktreesRoot, entry.Name())); wtKey != "" && (include == nil || include(wtKey)) {
+			paths, sizes[wtKey] = append(paths, wtKey), dirSizeBestEffort(wtKey)
+		}
+	}
+	slices.Sort(paths)
+	return paths, sizes
+}
+
+func filterDryRunOrphanCandidates(
+	ctx context.Context, repo gitcheck.Repository, candidates []string,
+	protectedBranches, preserveUnmerged map[string]struct{},
+) []string {
+	if len(candidates) == 0 {
+		return nil
+	}
+	registered := make(map[string]gitcheck.WorktreeEntry)
+	if entries, err := repo.ListWorktrees(ctx); err == nil {
+		for _, entry := range entries {
+			if key := canonicalWorktreePath(entry.Path); key != "" {
+				registered[key] = entry
+			}
+		}
+	}
+	var out []string
+	for _, wtKey := range candidates {
+		entry, ok := registered[wtKey]
+		if !ok {
+			out = append(out, wtKey)
+			continue
+		}
+		br := strings.TrimPrefix(strings.TrimSpace(entry.Branch), "refs/heads/")
+		_, protBr := protectedBranches[br]
+		_, presBr := preserveUnmerged[br]
+		if !entry.Main && !entry.Bare && !entry.Locked && (br == "" || (!protBr && !presBr)) {
+			out = append(out, wtKey)
+		}
+	}
+	return out
+}
+
+func dirSizeBestEffort(root string) int64 {
+	var total int64
+	_ = filepath.WalkDir(root, func(_ string, d fs.DirEntry, err error) error {
+		if err == nil && d.Type()&os.ModeSymlink == 0 && !d.IsDir() {
+			if info, iErr := d.Info(); iErr == nil {
+				total += info.Size()
+			}
+		}
+		return nil
+	})
+	return total
 }
