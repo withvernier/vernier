@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 affects_c4: [desk, desk-orchestration, plugin-api, plugins-host, ui-desk, ui-hq, macos-shell, agent, spec-catalog]
 capabilities: [context-sources, desk-workbench, coordinator-waves, work-review, spec-governance]
 ---

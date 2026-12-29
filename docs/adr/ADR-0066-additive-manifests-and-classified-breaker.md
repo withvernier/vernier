@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 affects_c4: [coordinator, desk-orchestration, gitcheck, merge]
 capabilities: [coordinator-waves, worktree-git, work-review]
 ---

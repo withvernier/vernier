@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 affects_c4: [security, desk-shared, desk, desk-orchestration, desk-transaction, agent, coordinator, gitcheck, knowledge, rag, research, plugins-host, spec-catalog, skill-catalog]
 capabilities: [spec-governance, work-review, worktree-git, desk-workbench, coordinator-waves, context-sources]
 ---
