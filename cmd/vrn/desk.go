@@ -392,46 +392,6 @@ func extractDataDirFromArgs(args []string) string {
 	return ""
 }
 
-func loadOperatorTokenCandidates(port int, dataDir string) []string {
-	var paths []string
-	if dir := strings.TrimSpace(dataDir); dir != "" {
-		paths = append(paths, filepath.Join(dir, "operator.token"))
-	}
-	if dir := resolveCLIRuntimeConfig(nil).DataDir; dir != "" {
-		paths = append(paths, filepath.Join(dir, "operator.token"))
-	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		workTok := filepath.Join(home, ".vernier", "operator.token")
-		demoTok := filepath.Join(home, ".vernier-demo", "operator.token")
-		if port == defaultDemoPort {
-			paths = append(paths, demoTok, workTok)
-		} else {
-			paths = append(paths, workTok, demoTok)
-		}
-	}
-	seenPath := map[string]bool{}
-	seenTok := map[string]bool{}
-	var tokens []string
-	for _, path := range paths {
-		clean := filepath.Clean(path)
-		if seenPath[clean] {
-			continue
-		}
-		seenPath[clean] = true
-		raw, err := os.ReadFile(clean)
-		if err != nil {
-			continue
-		}
-		tok := strings.TrimSpace(string(raw))
-		if len(tok) < 32 || seenTok[tok] {
-			continue
-		}
-		seenTok[tok] = true
-		tokens = append(tokens, tok)
-	}
-	return tokens
-}
-
 func doProbeDeskRevision(ctx context.Context, hc *http.Client, url, bearerToken string, asAgent bool) (int64, int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
