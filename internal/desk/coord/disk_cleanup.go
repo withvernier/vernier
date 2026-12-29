@@ -48,12 +48,12 @@ func DefaultDiskCleanupPolicy() DiskCleanupPolicy {
 
 // DiskCleanupRequest carries execution parameters for DiskCleaner and DiskCleanupRunner.
 type DiskCleanupRequest struct {
-	RepoPath, TempRoot string
-	ProtectedPaths     map[string]struct{}
-	DryRun             bool
-	Timeout            time.Duration
-	Now                time.Time
-	GraceWindow        time.Duration
+	RepoPath, TempRoot, DataRoot string
+	ProtectedPaths               map[string]struct{}
+	DryRun                       bool
+	Timeout                      time.Duration
+	Now                          time.Time
+	GraceWindow                  time.Duration
 }
 
 // DiskCleanupItemResult captures the result of one cleanup unit.
@@ -91,22 +91,24 @@ type DiskCleaner interface {
 
 // DiskCleanupOptions configures dependencies for DiskCleanupRunner without direct env reads.
 type DiskCleanupOptions struct {
-	Policy            *DiskCleanupPolicy
-	ExtraCleaners     []DiskCleaner
-	TempPrefixes      []string
-	LookupEnv         func(string) (string, bool)
-	HomeDir, CacheDir string
-	LookPath          func(file string) (string, error)
-	RunCommand        func(ctx context.Context, dir, name string, args ...string) ([]byte, error)
-	DiskFreeBytes     func(dir string) (int64, bool)
-	Now               func() time.Time
+	Policy                      *DiskCleanupPolicy
+	ExtraCleaners               []DiskCleaner
+	TempPrefixes                []string
+	LookupEnv                   func(string) (string, bool)
+	HomeDir, CacheDir, DataRoot string
+	PGStorage                   *PGStorageCleanupOptions
+	LookPath                    func(file string) (string, error)
+	RunCommand                  func(ctx context.Context, dir, name string, args ...string) ([]byte, error)
+	DiskFreeBytes               func(dir string) (int64, bool)
+	Now                         func() time.Time
 }
 
 // DiskCleanupRunner orchestrates runner temp cleanup, auto-detected cache providers,
 // declarative policy rules, and custom DiskCleaner extensions.
 type DiskCleanupRunner struct {
-	policy DiskCleanupPolicy
-	opts   DiskCleanupOptions
+	policy          DiskCleanupPolicy
+	opts            DiskCleanupOptions
+	homeDirExplicit bool
 }
 
 type funcDiskCleaner struct {
@@ -136,6 +138,7 @@ func NewDiskCleanupRunner(opts DiskCleanupOptions) *DiskCleanupRunner {
 	if opts.LookupEnv == nil {
 		opts.LookupEnv = func(string) (string, bool) { return "", false }
 	}
+	homeDirExplicit := strings.TrimSpace(opts.HomeDir) != ""
 	home, _ := os.UserHomeDir()
 	cache, _ := os.UserCacheDir()
 	opts.HomeDir, opts.CacheDir = cmp.Or(strings.TrimSpace(opts.HomeDir), home), cmp.Or(strings.TrimSpace(opts.CacheDir), cache)
@@ -152,7 +155,7 @@ func NewDiskCleanupRunner(opts DiskCleanupOptions) *DiskCleanupRunner {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	return &DiskCleanupRunner{policy: pol, opts: opts}
+	return &DiskCleanupRunner{policy: pol, opts: opts, homeDirExplicit: homeDirExplicit}
 }
 
 // Run executes all enabled and detected cleaners with timeout and dry-run support.
@@ -210,6 +213,7 @@ func (r *DiskCleanupRunner) buildCleaners() []DiskCleaner {
 	if !off("runner-temp") {
 		out = append(out, funcDiskCleaner{"runner-temp", func(_ context.Context, req DiskCleanupRequest) bool { return isExistingDir(req.TempRoot) }, r.cleanRunnerTemp})
 	}
+	out = append(out, r.pgopsCleaners(off)...)
 	if r.policy.AutoDetect {
 		for _, s := range builtinCacheProviderSpecs {
 			if !off(s.name) {
