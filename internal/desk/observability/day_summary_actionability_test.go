@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/desktest"
 	"vernier/internal/desk/observability"
@@ -374,5 +375,139 @@ func TestStateSummarySQLEarlyArchiveAndLetterRestriction(t *testing.T) {
 	tAll, lAll := runSummary(-1)
 	if len(tAll) != 3 || len(lAll) != 5 {
 		t.Fatalf("closed_limit=-1 tasks=%d letters=%d, want 3 tasks and 5 letters", len(tAll), len(lAll))
+	}
+}
+
+func seedDaySummaryQuestion(t *testing.T, db *pgxpool.Pool, taskID string, planRev int, extID, title string, private bool, answer string) int64 {
+	t.Helper()
+	ctx := t.Context()
+	var letterID int64
+	if err := db.QueryRow(ctx, `
+		INSERT INTO message (account, thread_key, external_id) VALUES ('local', 'question', $1) RETURNING id`, extID,
+	).Scan(&letterID); err != nil {
+		t.Fatal(err)
+	}
+	desktest.MustExec(t, ctx, db, `INSERT INTO letter (id, sender, title, body, private) VALUES ($1, 'worker', $2, 'Clarify?', $3)`, letterID, title, private)
+	desktest.MustExec(t, ctx, db, `INSERT INTO message_task (message_id, task_id) VALUES ($1, $2)`, letterID, taskID)
+	if answer != "" {
+		desktest.MustExec(t, ctx, db, `
+			INSERT INTO question (letter_id, plan_rev, options, answer, answered_at)
+			VALUES ($1, $2, ARRAY['Yes', 'No'], $3, clock_timestamp())`, letterID, planRev, answer)
+		return letterID
+	}
+	desktest.MustExec(t, ctx, db, `INSERT INTO question (letter_id, plan_rev, options) VALUES ($1, $2, ARRAY['Yes', 'No'])`, letterID, planRev)
+	return letterID
+}
+
+func TestDayListQuestionPrioritiesPlanRevAndPrivacy(t *testing.T) {
+	var suite desktest.Suite
+	t.Cleanup(suite.Close)
+	_, db := suite.Database(t, desktest.Project)
+	ctx := t.Context()
+
+	var unplannedTaskID, closedTaskID string
+	if err := db.QueryRow(ctx, `
+		WITH task_row AS (
+			INSERT INTO task (id, kind, title, owner_id) VALUES (gen_random_uuid(), 'work', 'Unplanned', 'local') RETURNING id
+		)
+		INSERT INTO item (task_id) SELECT id FROM task_row RETURNING task_id::text`,
+	).Scan(&unplannedTaskID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(ctx, `
+		WITH task_row AS (
+			INSERT INTO task (id, kind, title, owner_id, closed_status) VALUES (gen_random_uuid(), 'work', 'Closed', 'local', 'cancelled') RETURNING id
+		)
+		INSERT INTO item (task_id) SELECT id FROM task_row RETURNING task_id::text`,
+	).Scan(&closedTaskID); err != nil {
+		t.Fatal(err)
+	}
+
+	planV1 := seedDaySummaryPlan(t, db, "Plan v1", []string{"R1"})
+	desktest.MustExec(t, ctx, db, `INSERT INTO decision (request_id, actor_id, verdict, reason) VALUES ($1, 'local', 'approve', 'ok')`, planV1.requestID)
+
+	planV2 := seedDaySummaryPlan(t, db, "Plan v2", []string{"R1"})
+	desktest.MustExec(t, ctx, db, `INSERT INTO decision (request_id, actor_id, verdict, reason) VALUES ($1, 'local', 'return', 'revise')`, planV2.requestID)
+	desktest.MustExec(t, ctx, db, `INSERT INTO plan (task_id, rev, body_ref) VALUES ($1, 2, 'plan-2')`, planV2.taskID)
+	desktest.MustExec(t, ctx, db, `INSERT INTO criterion (task_id, code, revision, meaning) VALUES ($1, 'R1', 2, 'criterion')`, planV2.taskID)
+	desktest.MustExec(t, ctx, db, `INSERT INTO plan_part (task_id, plan_rev, part, target_branches) VALUES ($1, 2, 'R1', '{}')`, planV2.taskID)
+	desktest.MustExec(t, ctx, db, `INSERT INTO part_criterion (task_id, plan_rev, part, code, revision) VALUES ($1, 2, 'R1', 'R1', 2)`, planV2.taskID)
+	desktest.MustExec(t, ctx, db, `
+		INSERT INTO review_request (task_id, plan_rev, reviewer, requested_by, artifact_ref)
+		VALUES ($1, 2, 'local', 'agent', 'plan-2')`, planV2.taskID)
+
+	unplannedPub := seedDaySummaryQuestion(t, db, unplannedTaskID, 0, "q-unplanned-pub", "Unplanned public", false, "")
+	unplannedPriv := seedDaySummaryQuestion(t, db, unplannedTaskID, 0, "q-unplanned-priv", "Unplanned private", true, "")
+	seedDaySummaryQuestion(t, db, closedTaskID, 0, "q-closed", "Closed task question", false, "")
+	seedDaySummaryQuestion(t, db, planV1.taskID, 0, "q-v1-stale-pub", "Stale rev0 public", false, "")
+	seedDaySummaryQuestion(t, db, planV1.taskID, 0, "q-v1-stale-priv", "Stale rev0 private", true, "")
+	v1Pub := seedDaySummaryQuestion(t, db, planV1.taskID, 1, "q-v1-cur-pub", "Current rev1 public", false, "")
+	v1Priv := seedDaySummaryQuestion(t, db, planV1.taskID, 1, "q-v1-cur-priv", "Current rev1 private", true, "")
+	seedDaySummaryQuestion(t, db, planV1.taskID, 1, "q-v1-answered", "Answered rev1", false, "Yes")
+	seedDaySummaryQuestion(t, db, planV2.taskID, 1, "q-v2-stale-rev1", "Stale rev1 on plan v2", false, "")
+	v2Pub := seedDaySummaryQuestion(t, db, planV2.taskID, 2, "q-v2-cur-pub", "Current rev2 public", false, "")
+
+	q := dbgen.New(db)
+	allRows, err := q.DayListQuestionPriorities(ctx, false)
+	if err != nil {
+		t.Fatalf("DayListQuestionPriorities(excludePrivate=false): %v", err)
+	}
+	var gotAll []int64
+	for _, r := range allRows {
+		gotAll = append(gotAll, r.LetterID)
+	}
+	wantAll := []int64{unplannedPub, unplannedPriv, v1Pub, v1Priv, v2Pub}
+	if !slices.Equal(gotAll, wantAll) {
+		t.Fatalf("DayListQuestionPriorities(false) = %v, want %v", gotAll, wantAll)
+	}
+
+	pubRows, err := q.DayListQuestionPriorities(ctx, true)
+	if err != nil {
+		t.Fatalf("DayListQuestionPriorities(excludePrivate=true): %v", err)
+	}
+	var gotPub []int64
+	for _, r := range pubRows {
+		gotPub = append(gotPub, r.LetterID)
+	}
+	wantPub := []int64{unplannedPub, v1Pub, v2Pub}
+	if !slices.Equal(gotPub, wantPub) {
+		t.Fatalf("DayListQuestionPriorities(true) = %v, want %v", gotPub, wantPub)
+	}
+
+	metrics := &observability.Metrics{DB: db}
+	collectA1 := func(summary observability.DaySummaryResponse) []string {
+		var urls []string
+		for _, p := range summary.Priorities {
+			if p.Level == "A1" && p.Kind == "question" {
+				urls = append(urls, p.URL)
+			}
+		}
+		return urls
+	}
+	opSummary, err := metrics.DaySummary(deskkit.WithPrincipal(ctx, deskkit.Principal{Role: deskkit.RoleOperator}))
+	if err != nil {
+		t.Fatalf("DaySummary(operator): %v", err)
+	}
+	wantOpURLs := []string{
+		fmt.Sprintf("#msg-%d", unplannedPub),
+		fmt.Sprintf("#msg-%d", unplannedPriv),
+		fmt.Sprintf("#msg-%d", v1Pub),
+		fmt.Sprintf("#msg-%d", v1Priv),
+		fmt.Sprintf("#msg-%d", v2Pub),
+	}
+	if got := collectA1(opSummary); !slices.Equal(got, wantOpURLs) {
+		t.Fatalf("DaySummary(operator) A1 URLs = %v, want %v", got, wantOpURLs)
+	}
+	agentSummary, err := metrics.DaySummary(ctx)
+	if err != nil {
+		t.Fatalf("DaySummary(default): %v", err)
+	}
+	wantPubURLs := []string{
+		fmt.Sprintf("#msg-%d", unplannedPub),
+		fmt.Sprintf("#msg-%d", v1Pub),
+		fmt.Sprintf("#msg-%d", v2Pub),
+	}
+	if got := collectA1(agentSummary); !slices.Equal(got, wantPubURLs) {
+		t.Fatalf("DaySummary(default) A1 URLs = %v, want %v", got, wantPubURLs)
 	}
 }

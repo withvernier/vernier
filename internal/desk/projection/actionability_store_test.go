@@ -585,4 +585,15 @@ func testActionabilityQuestionsBatch(f actionabilityFixture) {
 	if !slices.Equal(gotIDs, wantIDs) {
 		f.t.Fatalf("batch task IDs = %v, want %v", gotIDs, wantIDs)
 	}
+	prioRows, err := dbgen.New(f.db).DayListQuestionPriorities(f.t.Context(), false)
+	if err != nil {
+		f.t.Fatalf("DayListQuestionPriorities failed: %v", err)
+	}
+	var prioIDs []int64
+	for _, r := range prioRows {
+		prioIDs = append(prioIDs, r.LetterID)
+	}
+	if !slices.Equal(prioIDs, []int64{qOpen0, qOpen1, qOpen2}) {
+		f.t.Fatalf("DayListQuestionPriorities = %v, want [%d %d %d]", prioIDs, qOpen0, qOpen1, qOpen2)
+	}
 }

@@ -385,8 +385,10 @@ JOIN letter l ON l.id = q.letter_id
 JOIN message_task mt ON mt.message_id = q.letter_id
 JOIN item i ON i.task_id = mt.task_id
 JOIN task t ON t.id = mt.task_id
+LEFT JOIN current_plan cp ON cp.task_id = mt.task_id
 WHERE q.answer IS NULL
   AND t.closed_status IS NULL
+  AND q.plan_rev = COALESCE(cp.plan_rev, 0)
   AND (NOT $1::boolean OR NOT l.private)
 ORDER BY q.letter_id ASC
 `
