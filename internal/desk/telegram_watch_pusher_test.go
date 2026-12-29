@@ -6,10 +6,11 @@ import (
 	"testing"
 	"time"
 
+	"vernier/internal/desk/orchestration/coordination"
 	"vernier/internal/desk/plugindesk"
 )
 
-func waitForDeskTelegramNotifies(t *testing.T, client *fakeDeskTelegramClient, want int) []struct {
+func waitForDeskChatNotifies(t *testing.T, client *fakeDeskChatClient, want int) []struct {
 	eventType, taskKey, title, summary string
 } {
 	t.Helper()
@@ -39,8 +40,8 @@ func waitForDeskTelegramNotifies(t *testing.T, client *fakeDeskTelegramClient, w
 
 func TestTelegramWatchPusher(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	fakeClient := &fakeDeskTelegramClient{}
-	rt, bridge := newTestDeskTelegramRuntime(t, fakeClient)
+	fakeClient := &fakeDeskChatClient{}
+	rt, bridge := newTestDeskChatRuntime(t, fakeClient)
 	if added, err := bridge.WatchTask("VRN-1360"); err != nil || !added {
 		t.Fatalf("WatchTask(VRN-1360) = (%v, %v), want (true, nil)", added, err)
 	}
@@ -52,7 +53,9 @@ func TestTelegramWatchPusher(t *testing.T) {
 		plugins:   rt,
 		warmupCtx: ctx,
 	}
-	startTelegramWatchPusher(app)
+	startChatStreamSubscriber(app, sseTopicAgent, func(_ context.Context, ev coordination.StreamEvent) {
+		handleChatWatchedTaskStreamEvent(app, ev)
+	})
 	t.Cleanup(func() {
 		cancel()
 		_ = app.stream.Shutdown(context.Background())
@@ -64,7 +67,7 @@ func TestTelegramWatchPusher(t *testing.T) {
 
 	// 1. Watched task submit -> delivered immediately.
 	app.stream.Publish(StreamEvent{Rev: 10, Kind: "submit", Task: "vrn-1360", Part: "R1", Request: 501})
-	first := waitForDeskTelegramNotifies(t, fakeClient, 1)
+	first := waitForDeskChatNotifies(t, fakeClient, 1)
 	if len(first) != 1 || first[0].taskKey != "VRN-1360" || !strings.Contains(first[0].title, "Сдана на ревью") {
 		t.Fatalf("first notify = %+v, want single VRN-1360 submit", first)
 	}
@@ -76,12 +79,12 @@ func TestTelegramWatchPusher(t *testing.T) {
 	app.stream.Publish(StreamEvent{Rev: 13, Kind: "coordinator_turn", Task: "VRN-1360"})
 	// 5. Public close on watched task -> delivered and automatically unwatched.
 	app.stream.Publish(StreamEvent{Rev: 14, Kind: "close", Task: "VRN-1360"})
-	got := waitForDeskTelegramNotifies(t, fakeClient, 2)
+	got := waitForDeskChatNotifies(t, fakeClient, 2)
 	// 6. Subsequent submit on auto-unwatched VRN-1360 -> skipped.
 	app.stream.Publish(StreamEvent{Rev: 15, Kind: "submit", Task: "VRN-1360", Request: 503})
 	// Give any unintended extra notifications time to arrive.
 	time.Sleep(80 * time.Millisecond)
-	got = waitForDeskTelegramNotifies(t, fakeClient, 2)
+	got = waitForDeskChatNotifies(t, fakeClient, 2)
 
 	if len(got) != 2 {
 		t.Fatalf("notifies = %d (%+v), want exactly 2", len(got), got)
@@ -96,11 +99,11 @@ func TestTelegramWatchPusher(t *testing.T) {
 		t.Fatal("PROJ-77 must remain watched because its close event was Private=true")
 	}
 
-	// Verify direct fail-closed Private=true guard and nil runtime / missing bridge no-ops.
-	handleWatchedTaskStreamEvent(app, StreamEvent{Rev: 19, Kind: "close", Task: "PROJ-77", Private: true})
+	// Verify direct fail-closed Private=true guard and nil runtime / missing manager no-ops.
+	handleChatWatchedTaskStreamEvent(app, StreamEvent{Rev: 19, Kind: "close", Task: "PROJ-77", Private: true})
 	if !bridge.IsTaskWatched("PROJ-77") {
 		t.Fatal("PROJ-77 must remain watched after direct Private=true event")
 	}
-	handleWatchedTaskStreamEvent(&App{}, StreamEvent{Rev: 20, Kind: "submit", Task: "PROJ-77"})
-	handleWatchedTaskStreamEvent(&App{plugins: plugindesk.NewRuntimeWithTelegramBridge("p", nil)}, StreamEvent{Rev: 21, Kind: "submit", Task: "PROJ-77"})
+	handleChatWatchedTaskStreamEvent(&App{}, StreamEvent{Rev: 20, Kind: "submit", Task: "PROJ-77"})
+	handleChatWatchedTaskStreamEvent(&App{plugins: plugindesk.NewRuntimeWithChatManager("p", nil)}, StreamEvent{Rev: 21, Kind: "submit", Task: "PROJ-77"})
 }

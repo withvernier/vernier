@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"vernier/internal/coordinator"
 	"vernier/internal/desk/plugindesk"
 	"vernier/internal/desk/transaction"
 	"vernier/internal/plugins"
@@ -235,21 +234,33 @@ func TestAppNotifyEventsAndPrivacy(t *testing.T) {
 	}
 }
 
-type fakeDeskTelegramClient struct {
+type fakeDeskChatClient struct {
 	mu            sync.Mutex
 	notifications []pluginapi.NotifySendParams
 	notifyCh      chan pluginapi.NotifySendParams
 }
 
-func (f *fakeDeskTelegramClient) PollOnce(_ context.Context, _ string, _ plugindesk.TelegramPollOnceParams) (plugindesk.TelegramPollOnceResult, error) {
-	return plugindesk.TelegramPollOnceResult{}, nil
+func (f *fakeDeskChatClient) PollOnce(_ context.Context, _ string, _ pluginapi.ChatPollOnceParams) (pluginapi.ChatPollOnceResult, error) {
+	return pluginapi.ChatPollOnceResult{}, nil
 }
 
-func (f *fakeDeskTelegramClient) Reply(_ context.Context, _ string, _ plugindesk.TelegramReplyParams) (plugindesk.TelegramReplyResult, error) {
-	return plugindesk.TelegramReplyResult{MessageID: 1, ExternalID: "1"}, nil
+func (f *fakeDeskChatClient) Reply(_ context.Context, _ string, _ pluginapi.ChatReplyParams) (pluginapi.ChatReplyResult, error) {
+	return pluginapi.ChatReplyResult{MessageID: "1", Delivered: true}, nil
 }
 
-func (f *fakeDeskTelegramClient) SendNotification(_ context.Context, _ string, params pluginapi.NotifySendParams) (pluginapi.NotifySendResult, error) {
+func (f *fakeDeskChatClient) EditMessage(_ context.Context, _ string, p pluginapi.ChatEditMessageParams) (pluginapi.ChatEditMessageResult, error) {
+	return pluginapi.ChatEditMessageResult{MessageID: p.MessageID, Edited: true}, nil
+}
+
+func (f *fakeDeskChatClient) Typing(_ context.Context, _ string, _ pluginapi.ChatTypingParams) (pluginapi.ChatTypingResult, error) {
+	return pluginapi.ChatTypingResult{OK: true}, nil
+}
+
+func (f *fakeDeskChatClient) AckAction(_ context.Context, _ string, _ pluginapi.ChatAckActionParams) (pluginapi.ChatAckActionResult, error) {
+	return pluginapi.ChatAckActionResult{OK: true}, nil
+}
+
+func (f *fakeDeskChatClient) SendNotification(_ context.Context, pluginID string, params pluginapi.NotifySendParams) (pluginapi.NotifySendResult, error) {
 	f.mu.Lock()
 	f.notifications = append(f.notifications, params)
 	idx := len(f.notifications)
@@ -258,47 +269,40 @@ func (f *fakeDeskTelegramClient) SendNotification(_ context.Context, _ string, p
 	if ch != nil {
 		ch <- params
 	}
-	return pluginapi.NotifySendResult{Delivered: true, MessageID: fmt.Sprintf("tg-%d", idx), Provider: plugindesk.DefaultTelegramPluginID}, nil
+	return pluginapi.NotifySendResult{Delivered: true, MessageID: fmt.Sprintf("chat-%d", idx), Provider: pluginID}, nil
 }
 
-func (f *fakeDeskTelegramClient) snapshot() []pluginapi.NotifySendParams {
+func (f *fakeDeskChatClient) snapshot() []pluginapi.NotifySendParams {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.notifications)
 }
 
-type noopTelegramDeskActions struct{}
-
-func (noopTelegramDeskActions) SendCoordinatorPrompt(_ context.Context, _ string) (string, error) {
-	return "", nil
-}
-func (noopTelegramDeskActions) AnswerQuestion(_ context.Context, _, _, _ string) (string, error) {
-	return "", nil
-}
-func (noopTelegramDeskActions) GetShiftStatus(_ context.Context) (string, error) { return "", nil }
-func (noopTelegramDeskActions) StopTaskRun(_ context.Context, _ string) (string, error) {
-	return "", nil
-}
-func (noopTelegramDeskActions) DecideReview(_ context.Context, _, _ int64, _, _ string) (string, error) {
-	return "", nil
-}
-
-func newTestDeskTelegramRuntime(t *testing.T, client plugindesk.TelegramPluginClient) (*plugindesk.Runtime, *plugindesk.TelegramBridge) {
+func newTestDeskChatRuntime(t *testing.T, client plugindesk.ChatPluginClient) (*plugindesk.Runtime, *plugindesk.ChatBridge) {
 	t.Helper()
-	bridge, err := plugindesk.NewTelegramBridge(client, noopTelegramDeskActions{}, plugindesk.TelegramBridgeConfig{
-		PollInterval: 50 * time.Millisecond,
-		Policy: plugins.IngressPolicy{
-			AllowedUsers:         map[string]bool{"86481605": true},
-			AllowedChannelID:     "86481605",
-			AllowRemoteDecisions: true,
+	const pluginID = "vrn-plugin-chat-test"
+	mgr := plugindesk.NewChatBridgeManager(plugindesk.ChatBridgeManagerConfig{
+		ProjectID:    "proj-chat-test",
+		Source:       stubChatPluginSource{descs: []plugindesk.ChatPluginDescriptor{makeStubChatDesc(pluginID, "86481605")}},
+		Facade:       plugindesk.UnimplementedDeskChatFacade{},
+		PollInterval: 500 * time.Millisecond,
+		ClientFactory: func(_ *plugins.Registry, _ plugindesk.ChatPluginDescriptor, _ plugindesk.ChatBridgeConfig) (plugindesk.ChatPluginClient, func(context.Context) error, error) {
+			return client, nil, nil
 		},
-		RedactionMode: pluginapi.NotifyRedactionSummary,
-		NotifyBudget:  coordinator.BudgetConfig{BudgetPct: 100},
 	})
-	if err != nil {
-		t.Fatalf("NewTelegramBridge: %v", err)
+	mgr.ReconcileAll(context.Background())
+	t.Cleanup(func() { _ = mgr.Close(context.Background()) })
+	bridge := mgr.Bridge(pluginID)
+	if bridge == nil {
+		t.Fatalf("ChatBridgeManager failed to start %s", pluginID)
 	}
-	return plugindesk.NewRuntimeWithTelegramBridge("proj-tg-test", bridge), bridge
+	return plugindesk.NewRuntimeWithChatManager("proj-chat-test", mgr), bridge
+}
+
+type fakeDeskTelegramClient = fakeDeskChatClient
+
+func newTestDeskTelegramRuntime(t *testing.T, client plugindesk.ChatPluginClient) (*plugindesk.Runtime, *plugindesk.ChatBridge) {
+	return newTestDeskChatRuntime(t, client)
 }
 
 func TestNotifyBuildEventMetadata(t *testing.T) {
@@ -339,17 +343,17 @@ func TestNotifyBuildEventMetadata(t *testing.T) {
 
 func TestNotifyDeskEventSyncTelegramAndIFC(t *testing.T) {
 	ctx := context.Background()
-	fakeClient := &fakeDeskTelegramClient{}
-	rt, bridge := newTestDeskTelegramRuntime(t, fakeClient)
+	fakeClient := &fakeDeskChatClient{}
+	rt, bridge := newTestDeskChatRuntime(t, fakeClient)
 
 	// Nil runtime and runtime without bridge are clean no-ops.
 	var nilRT *plugindesk.Runtime
 	if err := nilRT.NotifyDeskEventSync(ctx, plugindesk.DeskNotifyPayload{Level: NotifyLevelA2, ReviewID: 1, Rev: 1}); err != nil {
 		t.Fatalf("nil Runtime NotifyDeskEventSync: %v", err)
 	}
-	emptyRT := plugindesk.NewRuntimeWithTelegramBridge("proj-empty", nil)
+	emptyRT := plugindesk.NewRuntimeWithChatManager("proj-empty", nil)
 	if err := emptyRT.NotifyDeskEventSync(ctx, plugindesk.DeskNotifyPayload{Level: NotifyLevelA2, ReviewID: 1, Rev: 1}); err != nil {
-		t.Fatalf("nil bridge NotifyDeskEventSync: %v", err)
+		t.Fatalf("nil manager NotifyDeskEventSync: %v", err)
 	}
 
 	// 1. A2 review -> decision.blocked with review_id, rev, gate_level=A2, chat_type=private.
@@ -460,8 +464,8 @@ func TestNotifyTelegramDispatchWhenOSNotifyDisabled(t *testing.T) {
 		t.Fatal("expected app.notifier == nil when -notify=false")
 	}
 
-	fakeClient := &fakeDeskTelegramClient{notifyCh: make(chan pluginapi.NotifySendParams, 16)}
-	rt, _ := newTestDeskTelegramRuntime(t, fakeClient)
+	fakeClient := &fakeDeskChatClient{notifyCh: make(chan pluginapi.NotifySendParams, 16)}
+	rt, _ := newTestDeskChatRuntime(t, fakeClient)
 	app.pluginsMu.Lock()
 	app.plugins = rt
 	app.pluginsMu.Unlock()
