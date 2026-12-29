@@ -4,24 +4,13 @@ import { JSDOM } from "jsdom";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { PluginInfo } from "@/api/desk/plugins";
 import {
-  copyRAGUri,
-  createRAGSource,
-  deleteRAGSource,
-  describeEmbedderStatus,
-  describeRAGRuntime,
-  fetchRAGSources,
-  formatRAGScore,
-  KnowledgeRAGSection,
-  pullRAGModel,
-  readRAGDocument,
-  reindexRAGSources,
-  searchRAGKnowledge,
-  type RAGEmbedderStatus,
-  type RAGReadResponse,
-  type RAGRuntimeStatus,
-  type RAGSearchHit,
-  type RAGSource,
+  copyRAGUri, createRAGSource, deleteRAGSource, describeEmbedderStatus, describeRAGRuntime,
+  fetchEnabledSourcePlugins, fetchRAGSources, filterEnabledSourcePlugins, formatRAGScore,
+  ingestRAGPlugin, KnowledgeRAGSection, pullRAGModel, readRAGDocument, reindexRAGSources,
+  searchRAGKnowledge, type RAGEmbedderStatus, type RAGReadResponse, type RAGRuntimeStatus,
+  type RAGSearchHit, type RAGSource,
 } from "@/features/desk/knowledge-rag-section";
 import { KnowledgeNavigatorSheet } from "@/features/desk/knowledge-sheet";
 import { DocSheet } from "@/features/desk/sheets/doc-sheet";
@@ -46,23 +35,15 @@ afterEach(() => {
   }
 });
 
-interface RecordedCall {
-  url: string;
-  method: string;
-  deskHeader: string | null;
-  body: string | null;
-}
+interface RecordedCall { url: string; method: string; deskHeader: string | null; body: string | null; }
 
-function mockFetch(
-  handler: (call: RecordedCall) => Response | Promise<Response>,
-): RecordedCall[] {
+function mockFetch(handler: (call: RecordedCall) => Response | Promise<Response>): RecordedCall[] {
   const calls: RecordedCall[] = [];
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
     const headers = new Headers(init?.headers);
     const call: RecordedCall = {
-      url,
-      method: (init?.method ?? "GET").toUpperCase(),
+      url, method: (init?.method ?? "GET").toUpperCase(),
       deskHeader: headers.get("X-VRN-Desk"),
       body: typeof init?.body === "string" ? init.body : null,
     };
@@ -77,116 +58,59 @@ function jsonResponse(payload: unknown, status = 200): Response {
 }
 
 const SAMPLE_SOURCES: RAGSource[] = [
-  {
-    source_key: "kafka-contract",
-    title: "Kafka Pipeline Specs",
-    root_path: "/workspace/acme-libs/docs",
-    authority: 1,
-    trust: "trusted",
-    doc_count: 14,
-    chunk_count: 120,
-    embedded_count: 120,
-  },
-  {
-    source_key: "ord-168",
-    title: "Platform Functional Specs",
-    root_path: "/workspace/specs/ORD-168",
-    authority: 2,
-    trust: "trusted",
-    doc_count: 8,
-    chunk_count: 64,
-    embedded_count: 60,
-  },
-  {
-    source_key: "platform-docs",
-    title: "Product Boundary Notes",
-    root_path: "/workspace/platform-docs",
-    authority: 3,
-    trust: "trusted",
-    doc_count: 18,
-    chunk_count: 95,
-    embedded_count: 95,
-  },
-  {
-    source_key: "legacy-adr",
-    title: "Historical Archive",
-    root_path: "/workspace/archive",
-    authority: 4,
-    trust: "untrusted",
-    doc_count: 5,
-    chunk_count: 22,
-    embedded_count: 0,
-  },
+  { source_key: "kafka-contract", title: "Kafka Pipeline Specs", root_path: "/workspace/acme-libs/docs", authority: 1, trust: "trusted", doc_count: 14, chunk_count: 120, embedded_count: 120 },
+  { source_key: "ord-168", title: "Platform Functional Specs", root_path: "/workspace/specs/ORD-168", authority: 2, trust: "trusted", doc_count: 8, chunk_count: 64, embedded_count: 60 },
+  { source_key: "platform-docs", title: "Product Boundary Notes", root_path: "/workspace/platform-docs", authority: 3, trust: "trusted", doc_count: 18, chunk_count: 95, embedded_count: 95 },
+  { source_key: "legacy-adr", title: "Historical Archive", root_path: "/workspace/archive", authority: 4, trust: "untrusted", doc_count: 5, chunk_count: 22, embedded_count: 0 },
 ];
 
-const HYBRID_EMBEDDER: RAGEmbedderStatus = {
-  provider: "ollama",
-  model: "qwen3-embedding",
-  available: true,
-  mode: "hybrid",
-};
-
-const LEXICAL_EMBEDDER: RAGEmbedderStatus = {
-  provider: "ollama",
-  model: "qwen3-embedding",
-  available: false,
-  mode: "lexical_only",
-};
-
-const LLAMA_EMBEDDER: RAGEmbedderStatus = {
-  provider: "llama",
-  model: "qwen3-embedding-0.6b",
-  available: true,
-  mode: "hybrid",
-};
+const HYBRID_EMBEDDER: RAGEmbedderStatus = { provider: "ollama", model: "qwen3-embedding", available: true, mode: "hybrid" };
+const LEXICAL_EMBEDDER: RAGEmbedderStatus = { provider: "ollama", model: "qwen3-embedding", available: false, mode: "lexical_only" };
+const LLAMA_EMBEDDER: RAGEmbedderStatus = { provider: "llama", model: "qwen3-embedding-0.6b", available: true, mode: "hybrid" };
 
 const LLAMA_RUNTIME_INSTALLED: RAGRuntimeStatus = {
-  llama_binary_found: true,
-  llama_binary_source: "bundled",
-  models_dir: "/Users/test/.vernier/models",
-  idle_ttl_seconds: 300,
+  llama_binary_found: true, llama_binary_source: "bundled", models_dir: "/Users/test/.vernier/models", idle_ttl_seconds: 300,
   embed_model: { id: "qwen3-embedding-0.6b", file: "qwen3-embedding-0.6b-q8_0.gguf", installed: true, running: false, size_mb: 640 },
   rerank_model: { id: "bge-reranker-v2-m3", file: "bge-reranker-v2-m3-q8_0.gguf", installed: false, running: false, size_mb: 610 },
 };
 
 const LLAMA_RUNTIME_NEEDS_MODEL: RAGRuntimeStatus = {
-  ...LLAMA_RUNTIME_INSTALLED,
-  embed_model: { ...LLAMA_RUNTIME_INSTALLED.embed_model, installed: false },
+  ...LLAMA_RUNTIME_INSTALLED, embed_model: { ...LLAMA_RUNTIME_INSTALLED.embed_model, installed: false },
 };
 
 const SAMPLE_HIT: RAGSearchHit = {
-  uri: "rag://kafka-contract/docs/retry.md#backoff",
-  source_key: "kafka-contract",
-  title: "Retry Policy",
-  section_path: "Delivery > Backoff",
-  authority: 1,
-  trust: "trusted",
-  score: 0.91,
+  uri: "rag://kafka-contract/docs/retry.md#backoff", source_key: "kafka-contract", title: "Retry Policy",
+  section_path: "Delivery > Backoff", authority: 1, trust: "trusted", score: 0.91,
   content_sha256: "abcdef0123456789abcdef0123456789",
   snippet: "Transient errors use bounded exponential backoff before DLQ.",
 };
 
 const SAMPLE_READ: RAGReadResponse = {
-  uri: SAMPLE_HIT.uri,
-  title: SAMPLE_HIT.title,
-  content_sha256: SAMPLE_HIT.content_sha256,
-  authority: 1,
-  trust: "trusted",
-  tainted: true,
-  content: "## Backoff\nMax 3 attempts with jitter.",
+  uri: SAMPLE_HIT.uri, title: SAMPLE_HIT.title, content_sha256: SAMPLE_HIT.content_sha256,
+  authority: 1, trust: "trusted", tainted: true, content: "## Backoff\nMax 3 attempts with jitter.",
 };
+
+function makePlugin(id: string, displayName: string, enabled: boolean, capabilities: string[]): PluginInfo {
+  return {
+    id, display_name: displayName, description: "", version: "1.0.0", origin: "official",
+    state: enabled ? "running" : "disabled", enabled, capabilities,
+    config_schema: { fields: [] }, config: {}, secrets: {},
+  };
+}
+
+const SAMPLE_PLUGINS: PluginInfo[] = [
+  makePlugin("vrn-plugin-confluence", "Confluence Wiki", true, ["source.provide", "tools.provide"]),
+  makePlugin("vrn-plugin-github", "GitHub Issues", true, ["tools.provide", "source.provide"]),
+  makePlugin("vrn-plugin-mail", "Exchange Mail", false, ["source.provide"]),
+  makePlugin("vrn-plugin-jira", "Jira Tracker", true, ["comment.publish", "signal.jira"]),
+];
 
 describe("KnowledgeRAGSection rendering", () => {
   it("renders source list, all authority badges, counts, and hybrid embedder status", () => {
     const html = renderToStaticMarkup(
       React.createElement(KnowledgeRAGSection, {
         isLive: true,
-        initialState: {
-          available: true,
-          sources: SAMPLE_SOURCES,
-          embedder: HYBRID_EMBEDDER,
-          addFormOpen: true,
-        },
+        initialState: { available: true, sources: SAMPLE_SOURCES, embedder: HYBRID_EMBEDDER, addFormOpen: true, plugins: SAMPLE_PLUGINS },
       }),
     );
 
@@ -206,6 +130,11 @@ describe("KnowledgeRAGSection rendering", () => {
     expect(html).toContain('data-rag-trust="untrusted"');
     expect(html).toContain("Kafka Pipeline Specs");
     expect(html).toContain("/workspace/acme-libs/docs");
+    expect(html).toContain('data-rag-plugin-sync="true"');
+    expect(html).toContain("Confluence Wiki (vrn-plugin-confluence)");
+    expect(html).toContain("GitHub Issues (vrn-plugin-github)");
+    expect(html).not.toContain("Exchange Mail");
+    expect(html).not.toContain("Jira Tracker");
   });
 
   it("renders lexical_only embedder status pill when Ollama is unavailable", () => {
@@ -215,16 +144,12 @@ describe("KnowledgeRAGSection rendering", () => {
 
     const html = renderToStaticMarkup(
       React.createElement(KnowledgeRAGSection, {
-        isLive: true,
-        initialState: {
-          available: true,
-          sources: [],
-          embedder: LEXICAL_EMBEDDER,
-        },
+        isLive: true, initialState: { available: true, sources: [], embedder: LEXICAL_EMBEDDER, plugins: [] },
       }),
     );
     expect(html).toContain("Только лексика · Ollama выкл.");
     expect(html).toContain('data-rag-embedder-mode="lexical_only"');
+    expect(html).not.toContain('data-rag-plugin-sync="true"');
   });
 
   it("renders ranked search hits, URI copy action, and expanded section preview", () => {
@@ -232,12 +157,8 @@ describe("KnowledgeRAGSection rendering", () => {
       React.createElement(KnowledgeRAGSection, {
         isLive: true,
         initialState: {
-          available: true,
-          sources: SAMPLE_SOURCES,
-          embedder: HYBRID_EMBEDDER,
-          searchQuery: "backoff",
-          searchResult: { mode: "hybrid", hits: [SAMPLE_HIT] },
-          activePreview: SAMPLE_READ,
+          available: true, sources: SAMPLE_SOURCES, embedder: HYBRID_EMBEDDER,
+          searchQuery: "backoff", searchResult: { mode: "hybrid", hits: [SAMPLE_HIT] }, activePreview: SAMPLE_READ,
         },
       }),
     );
@@ -258,10 +179,7 @@ describe("KnowledgeRAGSection rendering", () => {
 
   it("renders quiet unavailable fallback on 404 and mounts cleanly in KnowledgeSheet", () => {
     const unavailableHtml = renderToStaticMarkup(
-      React.createElement(KnowledgeRAGSection, {
-        isLive: true,
-        initialState: { available: false },
-      }),
+      React.createElement(KnowledgeRAGSection, { isLive: true, initialState: { available: false } }),
     );
     expect(unavailableHtml).toContain('data-rag-unavailable="true"');
     expect(unavailableHtml).toContain("/api/rag/sources");
@@ -270,15 +188,9 @@ describe("KnowledgeRAGSection rendering", () => {
     const client = new QueryClient();
     const sheetHtml = renderToStaticMarkup(
       React.createElement(
-        QueryClientProvider,
-        { client },
+        QueryClientProvider, { client },
         React.createElement(KnowledgeNavigatorSheet, {
-          docs: [],
-          isLive: false,
-          initialMode: "rag",
-          openDocIds: [],
-          onOpenDoc: () => {},
-          onCloseSheet: () => {},
+          docs: [], isLive: false, initialMode: "rag", openDocIds: [], onOpenDoc: () => {}, onCloseSheet: () => {},
         }),
       ),
     );
@@ -298,12 +210,7 @@ describe("KnowledgeRAGSection rendering", () => {
     const installedHtml = renderToStaticMarkup(
       React.createElement(KnowledgeRAGSection, {
         isLive: true,
-        initialState: {
-          available: true,
-          sources: SAMPLE_SOURCES.slice(0, 1),
-          embedder: LLAMA_EMBEDDER,
-          runtime: LLAMA_RUNTIME_INSTALLED,
-        },
+        initialState: { available: true, sources: SAMPLE_SOURCES.slice(0, 1), embedder: LLAMA_EMBEDDER, runtime: LLAMA_RUNTIME_INSTALLED },
       }),
     );
     expect(installedHtml).toContain('data-rag-runtime="true"');
@@ -316,12 +223,7 @@ describe("KnowledgeRAGSection rendering", () => {
     const missingModelHtml = renderToStaticMarkup(
       React.createElement(KnowledgeRAGSection, {
         isLive: true,
-        initialState: {
-          available: true,
-          sources: [],
-          embedder: LEXICAL_EMBEDDER,
-          runtime: LLAMA_RUNTIME_NEEDS_MODEL,
-        },
+        initialState: { available: true, sources: [], embedder: LEXICAL_EMBEDDER, runtime: LLAMA_RUNTIME_NEEDS_MODEL },
       }),
     );
     expect(missingModelHtml).toContain("Только лексика · нужна GGUF-модель");
@@ -332,17 +234,13 @@ describe("KnowledgeRAGSection rendering", () => {
 
 describe("KnowledgeRAGSection API contract", () => {
   it("handles GET /api/rag/sources 200 and graceful 404 fallback", async () => {
-    const okCalls = mockFetch(() =>
-      jsonResponse({ sources: SAMPLE_SOURCES.slice(0, 1), embedder: HYBRID_EMBEDDER }),
-    );
+    const okCalls = mockFetch(() => jsonResponse({ sources: SAMPLE_SOURCES.slice(0, 1), embedder: HYBRID_EMBEDDER }));
     const loaded = await fetchRAGSources();
     expect(loaded.available).toBe(true);
     expect(loaded.sources).toHaveLength(1);
     expect(loaded.embedder?.model).toBe("qwen3-embedding");
     expect({ url: okCalls[0].url, method: okCalls[0].method, deskHeader: okCalls[0].deskHeader }).toEqual({
-      url: "/api/rag/sources",
-      method: "GET",
-      deskHeader: "1",
+      url: "/api/rag/sources", method: "GET", deskHeader: "1",
     });
 
     mockFetch(() => jsonResponse({ detail: "not found" }, 404));
@@ -351,84 +249,56 @@ describe("KnowledgeRAGSection API contract", () => {
   });
 
   it("sends POST /api/rag/models/pull for embed model download and returns runtime status", async () => {
-    const calls = mockFetch(() =>
-      jsonResponse({
-        role: "embed",
-        model: { ...LLAMA_RUNTIME_INSTALLED.embed_model, path: "/Users/test/.vernier/models/qwen3-embedding-0.6b-q8_0.gguf" },
-        embedder: LLAMA_EMBEDDER,
-        runtime: LLAMA_RUNTIME_INSTALLED,
-      }),
-    );
+    const calls = mockFetch(() => jsonResponse({
+      role: "embed",
+      model: { ...LLAMA_RUNTIME_INSTALLED.embed_model, path: "/Users/test/.vernier/models/qwen3-embedding-0.6b-q8_0.gguf" },
+      embedder: LLAMA_EMBEDDER, runtime: LLAMA_RUNTIME_INSTALLED,
+    }));
 
     const res = await pullRAGModel("embed");
     expect(res.role).toBe("embed");
     expect(res.model.installed).toBe(true);
     expect(res.runtime?.llama_binary_found).toBe(true);
     expect({ url: calls[0].url, method: calls[0].method, deskHeader: calls[0].deskHeader }).toEqual({
-      url: "/api/rag/models/pull",
-      method: "POST",
-      deskHeader: "1",
+      url: "/api/rag/models/pull", method: "POST", deskHeader: "1",
     });
     expect(JSON.parse(calls[0].body ?? "{}")).toEqual({ role: "embed" });
   });
 
   it("sends POST /api/rag/sources payload and DELETE /api/rag/sources/{key}", async () => {
-    const calls = mockFetch((call) => {
-      if (call.method === "POST") {
-        return jsonResponse({ source: SAMPLE_SOURCES[1] }, 201);
-      }
-      return jsonResponse({ deleted: true });
-    });
+    const calls = mockFetch((call) => call.method === "POST"
+      ? jsonResponse({ source: SAMPLE_SOURCES[1] }, 201)
+      : jsonResponse({ deleted: true }));
 
     const created = await createRAGSource({
-      source_key: " ord-168 ",
-      title: " Platform Functional Specs ",
-      root_path: " /workspace/specs/ORD-168 ",
-      authority: 2,
-      trust: "trusted",
-      include_globs: ["**/*.md"],
+      source_key: " ord-168 ", title: " Platform Functional Specs ", root_path: " /workspace/specs/ORD-168 ",
+      authority: 2, trust: "trusted", include_globs: ["**/*.md"],
     });
     expect(created.source_key).toBe("ord-168");
     expect({ url: calls[0].url, method: calls[0].method, deskHeader: calls[0].deskHeader }).toEqual({
-      url: "/api/rag/sources",
-      method: "POST",
-      deskHeader: "1",
+      url: "/api/rag/sources", method: "POST", deskHeader: "1",
     });
     expect(JSON.parse(calls[0].body ?? "{}")).toEqual({
-      source_key: "ord-168",
-      title: "Platform Functional Specs",
-      root_path: "/workspace/specs/ORD-168",
-      authority: 2,
-      trust: "trusted",
-      include_globs: ["**/*.md"],
+      source_key: "ord-168", title: "Platform Functional Specs", root_path: "/workspace/specs/ORD-168",
+      authority: 2, trust: "trusted", include_globs: ["**/*.md"],
     });
 
     const deleted = await deleteRAGSource("ord/168");
     expect(deleted).toBe(true);
     expect({ url: calls[1].url, method: calls[1].method, deskHeader: calls[1].deskHeader }).toEqual({
-      url: "/api/rag/sources/ord%2F168",
-      method: "DELETE",
-      deskHeader: "1",
+      url: "/api/rag/sources/ord%2F168", method: "DELETE", deskHeader: "1",
     });
   });
 
   it("sends POST /api/rag/reindex for full and per-source runs", async () => {
-    const calls = mockFetch(() =>
-      jsonResponse({
-        indexed_docs: 4,
-        indexed_chunks: 32,
-        embedded_chunks: 32,
-        skipped_unchanged: 1,
-        mode: "hybrid",
-      }),
-    );
+    const calls = mockFetch(() => jsonResponse({
+      indexed_docs: 4, indexed_chunks: 32, embedded_chunks: 32, skipped_unchanged: 1, mode: "hybrid",
+    }));
 
     const allRes = await reindexRAGSources();
     expect(allRes.indexed_docs).toBe(4);
     expect({ url: calls[0].url, method: calls[0].method, deskHeader: calls[0].deskHeader }).toEqual({
-      url: "/api/rag/reindex",
-      method: "POST",
-      deskHeader: "1",
+      url: "/api/rag/reindex", method: "POST", deskHeader: "1",
     });
     expect(JSON.parse(calls[0].body ?? "{}")).toEqual({});
 
@@ -436,20 +306,47 @@ describe("KnowledgeRAGSection API contract", () => {
     expect(JSON.parse(calls[1].body ?? "{}")).toEqual({ source_key: "platform-docs" });
   });
 
-  it("queries GET /api/rag/search, reads GET /api/rag/read, and copies URI", async () => {
+  it("filters enabled source.provide plugins and sends POST /api/rag/ingest/plugin", async () => {
+    expect(filterEnabledSourcePlugins(SAMPLE_PLUGINS).map((p) => p.id)).toEqual(["vrn-plugin-confluence", "vrn-plugin-github"]);
+
     const calls = mockFetch((call) => {
-      if (call.url.startsWith("/api/rag/search")) {
-        return jsonResponse({ mode: "hybrid", hits: [SAMPLE_HIT] });
-      }
-      return jsonResponse(SAMPLE_READ);
+      if (call.url === "/api/plugins") return jsonResponse({ plugins: SAMPLE_PLUGINS });
+      return jsonResponse({
+        plugin_id: "vrn-plugin-confluence", indexed_docs: 6, indexed_chunks: 40, embedded_chunks: 40, skipped_unchanged: 2, mode: "hybrid",
+        source: {
+          source_key: "plugin-vrn-plugin-confluence", title: "Confluence Wiki",
+          root_path: "/var/desk/rag-plugins/vrn-plugin-confluence", authority: 3, trust: "untrusted",
+          doc_count: 6, chunk_count: 40, embedded_count: 40,
+        },
+      });
     });
 
-    const search = await searchRAGKnowledge({
-      q: "exponential backoff",
-      source: "kafka-contract",
-      authority: 1,
-      limit: 8,
+    const enabled = await fetchEnabledSourcePlugins();
+    expect(enabled.map((p) => p.id)).toEqual(["vrn-plugin-confluence", "vrn-plugin-github"]);
+    expect({ url: calls[0].url, method: calls[0].method, deskHeader: calls[0].deskHeader }).toEqual({
+      url: "/api/plugins", method: "GET", deskHeader: "1",
     });
+
+    const synced = await ingestRAGPlugin({ plugin_id: " vrn-plugin-confluence ", prefix: " SPACE/ ", max_items: 50 });
+    expect(synced.indexed_docs).toBe(6);
+    expect(synced.source?.trust).toBe("untrusted");
+    expect({ url: calls[1].url, method: calls[1].method, deskHeader: calls[1].deskHeader }).toEqual({
+      url: "/api/rag/ingest/plugin", method: "POST", deskHeader: "1",
+    });
+    expect(JSON.parse(calls[1].body ?? "{}")).toEqual({
+      plugin_id: "vrn-plugin-confluence", prefix: "SPACE/", max_items: 50,
+    });
+
+    mockFetch(() => jsonResponse({ detail: "forbidden" }, 403));
+    expect(await fetchEnabledSourcePlugins()).toEqual([]);
+  });
+
+  it("queries GET /api/rag/search, reads GET /api/rag/read, and copies URI", async () => {
+    const calls = mockFetch((call) => call.url.startsWith("/api/rag/search")
+      ? jsonResponse({ mode: "hybrid", hits: [SAMPLE_HIT] })
+      : jsonResponse(SAMPLE_READ));
+
+    const search = await searchRAGKnowledge({ q: "exponential backoff", source: "kafka-contract", authority: 1, limit: 8 });
     expect(search.mode).toBe("hybrid");
     expect(search.hits).toHaveLength(1);
     expect(calls[0].method).toBe("GET");
@@ -468,13 +365,8 @@ describe("KnowledgeRAGSection API contract", () => {
 
     let copied = "";
     Object.defineProperty(navigator, "clipboard", {
-      value: {
-        writeText: async (text: string) => {
-          copied = text;
-        },
-      },
-      configurable: true,
-      writable: true,
+      value: { writeText: async (text: string) => { copied = text; } },
+      configurable: true, writable: true,
     });
     expect(await copyRAGUri(SAMPLE_HIT.uri)).toBe(true);
     expect(copied).toBe(SAMPLE_HIT.uri);
@@ -498,6 +390,10 @@ describe("Knowledge Navigator integration", () => {
       c4Nodes: [{ id: "backoff", label: "Backoff worker", tech: "Go", layer: "core" as const }] }];
     let docQuery = "";
     const calls = mockFetch(({ url }) => {
+      if (url === "/api/plugins") return jsonResponse({ plugins: SAMPLE_PLUGINS });
+      if (url === "/api/rag/ingest/plugin") {
+        return jsonResponse({ plugin_id: "vrn-plugin-github", indexed_docs: 3, source: SAMPLE_SOURCES[3] });
+      }
       if (url.startsWith("/api/rag/sources?documents_for=kafka-contract")) {
         const offset = Number(new URLSearchParams(url.split("?")[1]).get("offset"));
         const document = offset ? { uri, title: "Delivery policy", rel_path: path }
@@ -505,12 +401,8 @@ describe("Knowledge Navigator integration", () => {
         return jsonResponse({ source_key: "kafka-contract", documents: [document], limit: 1, total: 2, offset });
       }
       if (url.startsWith("/api/rag/read?")) return jsonResponse({ ...SAMPLE_READ, uri, title: "Delivery policy" });
-      if (url === "/api/zones") {
-        return jsonResponse({ records: [{ id: 1, title: "Backoff draft", zone: "derived", body: "Notes" }] });
-      }
-      if (url.startsWith("/api/rag/search?")) {
-        return jsonResponse({ mode: "hybrid", hits: [{ ...SAMPLE_HIT, trust: "untrusted" }] });
-      }
+      if (url === "/api/zones") return jsonResponse({ records: [{ id: 1, title: "Backoff draft", zone: "derived", body: "Notes" }] });
+      if (url.startsWith("/api/rag/search?")) return jsonResponse({ mode: "hybrid", hits: [{ ...SAMPLE_HIT, trust: "untrusted" }] });
       return jsonResponse({ sources: SAMPLE_SOURCES.slice(0, 1) });
     });
     const inputValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
@@ -519,9 +411,7 @@ describe("Knowledge Navigator integration", () => {
       input.dispatchEvent(new window.Event("input", { bubbles: true }));
     };
     const transfer = { types: ["Files"], files: [new File(["# Notes"], "notes.md")] };
-    const drag = (name: string) => Object.assign(new window.Event(name, { bubbles: true, cancelable: true }), {
-      dataTransfer: transfer,
-    });
+    const drag = (name: string) => Object.assign(new window.Event(name, { bubbles: true, cancelable: true }), { dataTransfer: transfer });
     try {
       await React.act(async () => {
         root.render(
@@ -555,6 +445,18 @@ describe("Knowledge Navigator integration", () => {
       expect(calls.some(({ url }) => url.startsWith("/api/rag/search?q=backoff"))).toBe(true);
       await React.act(async () => { container.querySelector<HTMLButtonElement>("[data-knowledge-index-toggle]")!.click(); });
       expect(container.querySelector("[data-knowledge-search-results]")).toBeNull();
+      const pluginForm = container.querySelector<HTMLFormElement>("[data-rag-plugin-sync]")!;
+      const pluginSelect = pluginForm.querySelector<HTMLSelectElement>("[data-rag-plugin-select]")!;
+      expect(Array.from(pluginSelect.options).map((o) => o.value)).toEqual(["vrn-plugin-confluence", "vrn-plugin-github"]);
+      await React.act(async () => {
+        pluginSelect.value = "vrn-plugin-github";
+        pluginSelect.dispatchEvent(new window.Event("change", { bubbles: true }));
+        type(pluginForm.querySelector<HTMLInputElement>("[data-rag-plugin-prefix]")!, "issues/");
+        type(pluginForm.querySelector<HTMLInputElement>("[data-rag-plugin-max-items]")!, "25");
+      });
+      const sourcesLoadsBefore = calls.filter(({ url }) => url === "/api/rag/sources").length;
+      await React.act(async () => { pluginForm.requestSubmit(); });
+      expect(calls.filter(({ url }) => url === "/api/rag/sources").length).toBeGreaterThan(sourcesLoadsBefore);
       const disclosure = container.querySelector<HTMLButtonElement>("[data-rag-source] [aria-expanded]")!;
       expect(calls.some(({ url }) => url.includes("documents_for="))).toBe(false);
       await React.act(async () => disclosure.click());
@@ -580,6 +482,7 @@ describe("Knowledge Navigator integration", () => {
 
       expect(calls.filter(({ method }) => method === "POST").slice(1).map(({ url, body }) => [url, JSON.parse(body!)]))
         .toEqual([
+          ["/api/rag/ingest/plugin", { plugin_id: "vrn-plugin-github", prefix: "issues/", max_items: 25 }],
           ["/api/rag/ingest/docs", { url: "https://docs.example.com/guide", trust: "untrusted" }],
           ["/api/rag/sync/docs", {}],
           ["/api/rag/ingest/folder", { root_path: "analytics/" }],
