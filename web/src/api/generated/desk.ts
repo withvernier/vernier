@@ -80,6 +80,8 @@ import type {
   CoordinatorChiefTurnsResponse,
   CoordinatorChiefWakeRequest,
   CoordinatorChiefWakeResponse,
+  CoordinatorCleanupRequest,
+  CoordinatorCleanupResponse,
   CoordinatorIntakeEnqueueRequest,
   CoordinatorIntakeJobView,
   CoordinatorIntakeListResponse,
@@ -207,6 +209,7 @@ import type {
   PluginSecretStatusResponse,
   PluginToolsListResponse,
   PluginTrustRequest,
+  PostCoordinatorCleanupParams,
   PostSignalParams,
   PrPreviewResponse,
   PrPublishRequest,
@@ -226,6 +229,8 @@ import type {
   PutSharedContextBriefParams,
   RAGDeleteSourceResponse,
   RAGIngestResponse,
+  RAGPluginIngestRequest,
+  RAGPluginIngestResponse,
   RAGPullModelRequest,
   RAGPullModelResponse,
   RAGReadResponse,
@@ -5053,6 +5058,86 @@ export const usePostCoordinatorChiefWake = <TError = ErrorModel,
         TContext
       > => {
       return useMutation(getPostCoordinatorChiefWakeMutationOptions(options), queryClient);
+    }
+
+export const getPostCoordinatorCleanupUrl = (params?: PostCoordinatorCleanupParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/coordinator/cleanup?${stringifiedParams}` : `/api/coordinator/cleanup`
+}
+
+/**
+ * @summary Run or preview universal disk cleanup, orphan worktree pruning, and idle worktree pool draining (operator-admin only)
+ */
+export const postCoordinatorCleanup = async (coordinatorCleanupRequest?: CoordinatorCleanupRequest,
+    params?: PostCoordinatorCleanupParams, options?: Parameters<typeof deskFetch>[1]): Promise<CoordinatorCleanupResponse> => {
+
+  return deskFetch<CoordinatorCleanupResponse>(getPostCoordinatorCleanupUrl(params),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(coordinatorCleanupRequest)
+  }
+);}
+
+
+
+
+
+export const getPostCoordinatorCleanupMutationKey = () => ['postCoordinatorCleanup'] as const;
+
+export const getPostCoordinatorCleanupMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postCoordinatorCleanup>>, TError,PostCoordinatorCleanupMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof postCoordinatorCleanup>>, TError,PostCoordinatorCleanupMutationVariables, TContext> => {
+
+const mutationKey = getPostCoordinatorCleanupMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof postCoordinatorCleanup>>, PostCoordinatorCleanupMutationVariables> = (props) => {
+          const {data,params} = props ?? {};
+
+          return  postCoordinatorCleanup(data,params,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type PostCoordinatorCleanupMutationResult = NonNullable<Awaited<ReturnType<typeof postCoordinatorCleanup>>>
+    export type PostCoordinatorCleanupMutationBody = CoordinatorCleanupRequest | undefined
+    export type PostCoordinatorCleanupMutationError = ErrorModel
+    export type PostCoordinatorCleanupMutationVariables = {data?: CoordinatorCleanupRequest;params?: PostCoordinatorCleanupParams}
+
+    /** @summary Run or preview universal disk cleanup, orphan worktree pruning, and idle worktree pool draining (operator-admin only) */
+export const usePostCoordinatorCleanup = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postCoordinatorCleanup>>, TError,PostCoordinatorCleanupMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof postCoordinatorCleanup>>,
+        TError,
+        PostCoordinatorCleanupMutationVariables,
+        TContext
+      > => {
+      return useMutation(getPostCoordinatorCleanupMutationOptions(options), queryClient);
     }
 
 export const getPostCoordinatorDispatchesApproveUrl = () => {
@@ -11731,6 +11816,78 @@ export const useIngestRagPackages = <TError = ErrorModel,
         TContext
       > => {
       return useMutation(getIngestRagPackagesMutationOptions(options), queryClient);
+    }
+
+export const getIngestRagPluginUrl = () => {
+
+
+
+
+  return `/api/rag/ingest/plugin`
+}
+
+/**
+ * @summary Ingest and index items from a source.provide plugin into a managed RAG source
+ */
+export const ingestRagPlugin = async (rAGPluginIngestRequest?: RAGPluginIngestRequest, options?: Parameters<typeof deskFetch>[1]): Promise<RAGPluginIngestResponse> => {
+
+  return deskFetch<RAGPluginIngestResponse>(getIngestRagPluginUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(rAGPluginIngestRequest)
+  }
+);}
+
+
+
+
+
+export const getIngestRagPluginMutationKey = () => ['ingestRagPlugin'] as const;
+
+export const getIngestRagPluginMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof ingestRagPlugin>>, TError,IngestRagPluginMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof ingestRagPlugin>>, TError,IngestRagPluginMutationVariables, TContext> => {
+
+const mutationKey = getIngestRagPluginMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof ingestRagPlugin>>, IngestRagPluginMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  ingestRagPlugin(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type IngestRagPluginMutationResult = NonNullable<Awaited<ReturnType<typeof ingestRagPlugin>>>
+    export type IngestRagPluginMutationBody = RAGPluginIngestRequest | undefined
+    export type IngestRagPluginMutationError = ErrorModel
+    export type IngestRagPluginMutationVariables = {data?: RAGPluginIngestRequest}
+
+    /** @summary Ingest and index items from a source.provide plugin into a managed RAG source */
+export const useIngestRagPlugin = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof ingestRagPlugin>>, TError,IngestRagPluginMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof ingestRagPlugin>>,
+        TError,
+        IngestRagPluginMutationVariables,
+        TContext
+      > => {
+      return useMutation(getIngestRagPluginMutationOptions(options), queryClient);
     }
 
 export const getPullRagModelUrl = () => {
