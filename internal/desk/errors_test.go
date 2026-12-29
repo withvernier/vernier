@@ -15,9 +15,75 @@ import (
 
 	"vernier/internal/desk/deskkit"
 	deskmerge "vernier/internal/desk/merge"
+	"vernier/internal/errx"
 	"vernier/internal/gitcheck"
 	gitmerge "vernier/internal/gitcheck/merge"
 )
+
+func TestI18nSentinelErrxContract(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		sentinel *errx.Error
+		wantKind errx.Kind
+		wantCode string
+		wantPub  string
+	}{
+		{
+			name:     "desk_data_dir_project_mismatch",
+			sentinel: ErrDataDirProjectMismatch,
+			wantKind: errx.KindConflict,
+			wantCode: "desk.error.data_dir_project_mismatch",
+			wantPub:  "каталог привязан к другому проекту или режиму. Проверьте -data, -project, -repo и -branch",
+		},
+		{
+			name:     "gitmerge_branch_heads_changed",
+			sentinel: gitmerge.ErrBranchHeadsChanged,
+			wantKind: errx.KindConflict,
+			wantCode: "merge.error.branch_heads_changed",
+			wantPub:  "вершины веток изменились. Повторите проверку",
+		},
+	}
+
+	cause := errors.New("underlying state mismatch")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if tc.sentinel == nil {
+				t.Fatal("sentinel must be non-nil")
+			}
+			if tc.sentinel.Kind != tc.wantKind {
+				t.Fatalf("Kind = %v, want %v", tc.sentinel.Kind, tc.wantKind)
+			}
+			if got := errx.CodeOf(tc.sentinel); got != tc.wantCode {
+				t.Fatalf("CodeOf = %q, want %q", got, tc.wantCode)
+			}
+			if pub, ok := errx.PublicMessage(tc.sentinel); !ok || pub != tc.wantPub {
+				t.Fatalf("PublicMessage = (%q, %v), want (%q, true)", pub, ok, tc.wantPub)
+			}
+
+			wrapped := errx.WrapSentinel(tc.sentinel, cause)
+			if tc.sentinel.Cause != nil {
+				t.Fatal("WrapSentinel must not mutate sentinel")
+			}
+			if !errors.Is(wrapped, tc.sentinel) || !errors.Is(wrapped, cause) {
+				t.Fatalf("WrapSentinel must preserve sentinel and cause: %v", wrapped)
+			}
+
+			dkErr := deskkit.FromErrx(fmt.Errorf("desk boundary: %w", wrapped))
+			if dkErr == nil || dkErr.HTTPStatus() != http.StatusConflict || dkErr.Code != tc.wantCode || dkErr.Detail != tc.wantPub {
+				t.Fatalf("deskkit.FromErrx = %+v, want 409/code=%q/detail=%q", dkErr, tc.wantCode, tc.wantPub)
+			}
+			if !errors.Is(dkErr, tc.sentinel) {
+				t.Fatal("deskkit.Error converted from errx must still match sentinel via errors.Is")
+			}
+			if pub, ok := deskkit.PublicMessage(wrapped); !ok || pub != tc.wantPub {
+				t.Fatalf("deskkit.PublicMessage = (%q, %v), want (%q, true)", pub, ok, tc.wantPub)
+			}
+		})
+	}
+}
 
 func initSentinelTestGitRepo(t *testing.T) (string, func(args ...string) string) {
 	t.Helper()
