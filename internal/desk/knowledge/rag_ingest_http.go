@@ -46,9 +46,10 @@ var (
 // RAGIngestHandler materializes and indexes managed sources for one Desk project.
 type RAGIngestHandler struct {
 	*RAGHandler
-	DataDir    string
-	ActiveRepo func() (gitcheck.Repository, bool)
-	crawlWeb   func(context.Context, string, rag.WebIngestOptions) (*rag.WebManifest, error)
+	DataDir       string
+	ActiveRepo    func() (gitcheck.Repository, bool)
+	PluginSources PluginSourceProvider
+	crawlWeb      func(context.Context, string, rag.WebIngestOptions) (*rag.WebManifest, error)
 }
 
 type ragIngestIdentity struct {
@@ -321,13 +322,22 @@ func (h *RAGIngestHandler) ingest(w http.ResponseWriter, r *http.Request, key, t
 }
 
 func (h *RAGIngestHandler) ingestSource(ctx context.Context, key, title string, syncDocs bool, populate func(context.Context, string) error) (dbgen.RagListSourcesRow, RAGReindexResponse, error) {
+	cache := filepath.Join(h.DataDir, "rag-cache")
+	dest := filepath.Join(cache, key)
+	docs := strings.HasPrefix(key, "docs-")
+	globs := json.RawMessage(`[]`)
+	if docs {
+		globs = json.RawMessage(`["*.md"]`)
+	}
+	return h.ingestSourceAt(ctx, cache, dest, key, title, syncDocs, globs, docs, populate)
+}
+
+func (h *RAGIngestHandler) ingestSourceAt(ctx context.Context, cache, dest, key, title string, syncDocs bool, globs json.RawMessage, seed bool, populate func(context.Context, string) error) (dbgen.RagListSourcesRow, RAGReindexResponse, error) {
 	var result dbgen.RagListSourcesRow
 	stats := RAGReindexResponse{Mode: "lexical_only"}
 	if !filepath.IsAbs(h.DataDir) || h.RAGHandler == nil || h.Service == nil || h.Service.db == nil {
 		return result, stats, errors.New("RAG ingest storage is unavailable")
 	}
-	cache := filepath.Join(h.DataDir, "rag-cache")
-	dest := filepath.Join(cache, key)
 	lock := &ragIngestLocks[int(sha256.Sum256([]byte(dest))[0])%len(ragIngestLocks)]
 	lock.Lock()
 	defer lock.Unlock()
@@ -350,16 +360,11 @@ func (h *RAGIngestHandler) ingestSource(ctx context.Context, key, title string, 
 		return result, stats, err
 	}
 
-	docs := strings.HasPrefix(key, "docs-")
-	globs := json.RawMessage(`[]`)
-	if docs {
-		globs = json.RawMessage(`["*.md"]`)
-	}
 	params := dbgen.RagUpsertSourceParams{
 		SourceKey: key, Title: title, RootPath: dest, Authority: rag.AuthorityProduct,
 		Trust: "untrusted", IncludeGlobs: globs,
 	}
-	err = publishRAGSnapshot(cache, dest, docs, func(stage string) error {
+	err = publishRAGSnapshot(cache, dest, seed, func(stage string) error {
 		return populate(ctx, stage)
 	}, func() error {
 		_, err := q.RagUpsertSource(ctx, params)
