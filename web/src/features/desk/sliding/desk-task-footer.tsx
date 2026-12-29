@@ -419,8 +419,32 @@ function TaskDecisionActions(ctx: TaskActionProps) {
   );
 }
 
+function FooterCloseButton({
+  props,
+  state,
+  pane,
+  sheetEntity,
+}: TaskActionProps) {
+  return (
+    <Button
+      variant="outline"
+      size="xs"
+      data-close-task-footer="true"
+      disabled={props.isMutating}
+      onClick={() => {
+        props.onFocusSheet(pane.sheet.id);
+        state.setCloseTargetCode(sheetEntity.code);
+      }}
+      className="text-muted-foreground hover:border-danger-border hover:text-danger-fg"
+    >
+      <ArchiveX className="size-3" />
+      {t("common.close")}
+    </Button>
+  );
+}
+
 function TaskReplyActions(ctx: TaskActionProps) {
-  const { props, state, pane, sheetEntity } = ctx;
+  const { state, pane, sheetEntity } = ctx;
   const canCloseNeedsPlan =
     sheetEntity.state === "needs_plan" &&
     !sheetEntity.closedStatus &&
@@ -446,22 +470,7 @@ function TaskReplyActions(ctx: TaskActionProps) {
             E
           </Kbd>
         </Button>
-        {canCloseNeedsPlan && (
-          <Button
-            variant="outline"
-            size="xs"
-            data-close-task-footer="true"
-            disabled={props.isMutating}
-            onClick={() => {
-              props.onFocusSheet(pane.sheet.id);
-              state.setCloseTargetCode(sheetEntity.code);
-            }}
-            className="text-muted-foreground hover:border-danger-border hover:text-danger-fg"
-          >
-            <ArchiveX className="size-3" />
-            {t("common.close")}
-          </Button>
-        )}
+        {canCloseNeedsPlan && <FooterCloseButton {...ctx} />}
       </div>
       <div className="flex items-center gap-2 shrink-0 min-w-0">
         <RemarksToggleButton ctx={ctx} suffix={t("footer.remarksSuffix")} />
@@ -497,15 +506,22 @@ export function DeskTaskFooter(ctx: TaskFooterProps) {
   }
   if (sheetEntity.kind === "group") {
     const gp = actions.groupProg;
+    const canCloseGroup =
+      !sheetEntity.closedStatus &&
+      sheetEntity.state !== "evidence_complete" &&
+      Boolean(sheetEntity.taskItem || sheetEntity.liveRef?.taskId);
     return (
       <>
         <span className="truncate font-mono text-[11px] text-muted-foreground">
           {gp ? t("footer.groupProgress", { done: gp.done, total: gp.total }) : t("footer.taskGroup")}
         </span>
-        <Button variant="ghost" size="xs" onClick={props.onRefresh}>
-          <RefreshCw className="size-3" />
-          {t("common.refresh")}
-        </Button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {canCloseGroup && <FooterCloseButton {...actionProps} />}
+          <Button variant="ghost" size="xs" onClick={props.onRefresh}>
+            <RefreshCw className="size-3" />
+            {t("common.refresh")}
+          </Button>
+        </div>
       </>
     );
   }

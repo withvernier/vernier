@@ -206,7 +206,6 @@ function QueueStepper({
 
 export function canCloseEntityFromProperties(entity: StreamEntity): boolean {
   return (
-    entity.kind !== "group" &&
     !entity.closedStatus &&
     entity.state !== "evidence_complete" &&
     Boolean(entity.taskItem || entity.liveRef?.taskId)
