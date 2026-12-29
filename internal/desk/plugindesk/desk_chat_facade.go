@@ -104,6 +104,7 @@ type (
 		GetCoordinatorMode(ctx context.Context) (string, error)
 		SetCoordinatorPaused(ctx context.Context, paused bool) (string, error)
 		StopTaskRun(ctx context.Context, taskKey string) (string, error)
+		CloseTask(ctx context.Context, taskKey, reason string) (string, error)
 		DecideReview(ctx context.Context, reviewID, rev int64, action, reason string) (string, error)
 		ListPending(ctx context.Context) ([]ChatPendingItem, error)
 		ListPendingCards(ctx context.Context) ([]ChatActionCard, error)

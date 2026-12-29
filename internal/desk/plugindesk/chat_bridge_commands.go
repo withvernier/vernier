@@ -28,7 +28,7 @@ var (
 	chatWaveParValRe  = regexp.MustCompile(`^[1-9][0-9]?$`)
 	chatWaveBudValRe  = regexp.MustCompile(`^(0|[1-9][0-9]{0,2})$`)
 	chatDevTargetRe   = regexp.MustCompile(`^[A-Za-z0-9._-]{1,48}$`)
-	chatActionRoutes  = [][3]string{{chatActionPrefixQuestion, "", chatCmdAnswerQuestion}, {chatActionPrefixCard, chatCmdDecideCard, chatCmdDecideCard}, {chatActionPrefixProposal, chatCmdDecideProposal, chatCmdDecideProposal}, {chatActionPrefixWave, chatCmdWaveAction, chatCmdWaveAction}, {chatActionPrefixMerge, chatCmdMergeAction, chatCmdMergeAction}, {chatActionPrefixReload, chatCmdReloadAction, chatCmdReloadAction}, {chatActionPrefixDeveloper, chatCmdDeveloperAction, chatCmdDeveloperAction}}
+	chatActionRoutes  = [][3]string{{chatActionPrefixQuestion, "", chatCmdAnswerQuestion}, {chatActionPrefixCard, chatCmdDecideCard, chatCmdDecideCard}, {chatActionPrefixProposal, chatCmdDecideProposal, chatCmdDecideProposal}, {chatActionPrefixWave, chatCmdWaveAction, chatCmdWaveAction}, {chatActionPrefixMerge, chatCmdMergeAction, chatCmdMergeAction}, {chatActionPrefixReload, chatCmdReloadAction, chatCmdReloadAction}, {chatActionPrefixDeveloper, chatCmdDeveloperAction, chatCmdDeveloperAction}, {chatActionPrefixClose, chatCmdCloseAction, chatCmdCloseAction}}
 )
 
 type chatEventCtxKey struct{}
@@ -227,7 +227,7 @@ func (b *ChatBridge) handleCommand(ctx context.Context, cmd pluginapi.IngressCom
 	switch cmd.Action {
 	case "start", "help":
 		mode, _ := b.facade.GetCoordinatorMode(ctx)
-		chatSetMD(ctx, fmt.Sprintf("**Команды Vernier:**\n• `/status` · `/pending` · `/task <текст>` · `/stop VRN-N`\n• `/watch [TASK-N]` · `/unwatch <TASK-N>` · `/pause` · `/resume`\n• `/wave` · `/merge [VRN-N|all]` · `/reload` · `/developer [subcmd]`\nРежим Координатора: %s · Удалённые решения: **%s**", mdCode(cmp.Or(strings.TrimSpace(mode), "неизвестно")), map[bool]string{true: "включены", false: "выключены"}[b.policy.AllowRemoteDecisions]), nil)
+		chatSetMD(ctx, fmt.Sprintf("**Команды Vernier:**\n• `/status` · `/pending` · `/task <текст>` · `/stop VRN-N` · `/close TASK-N`\n• `/watch [TASK-N]` · `/unwatch <TASK-N>` · `/pause` · `/resume`\n• `/wave` · `/merge [VRN-N|all]` · `/reload` · `/developer [subcmd]`\nРежим Координатора: %s · Удалённые решения: **%s**", mdCode(cmp.Or(strings.TrimSpace(mode), "неизвестно")), map[bool]string{true: "включены", false: "выключены"}[b.policy.AllowRemoteDecisions]), nil)
 	case "status":
 		return chatCaptureReply(ctx, pluginapi.ChatFormatMarkdown, "Смена активна, блокировок нет.", func() (string, error) {
 			s, err := b.facade.GetShiftStatus(ctx)
@@ -259,6 +259,8 @@ func (b *ChatBridge) handleCommand(ctx context.Context, cmd pluginapi.IngressCom
 		return b.handleReload(ctx, cmd, cmd.Action == chatCmdReloadAction)
 	case chatCmdDeveloper, chatCmdDeveloperAction:
 		return b.routeDeveloperEvent(ctx, cmd, cmd.Action == chatCmdDeveloperAction)
+	case chatCmdClose, chatCmdCloseAction:
+		return b.handleClose(ctx, cmd, cmd.Action == chatCmdCloseAction)
 	case chatCmdAwaitReturn:
 		if cmd.ReviewID <= 0 || cmd.Rev <= 0 {
 			return errors.New("chat bridge: await_return_reason requires review_id and rev")
