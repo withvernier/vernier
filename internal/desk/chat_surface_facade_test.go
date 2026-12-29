@@ -1,16 +1,21 @@
 package desk
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/orchestration/coordination"
 	"vernier/internal/desk/plugindesk"
 	"vernier/internal/plugins"
@@ -18,8 +23,9 @@ import (
 )
 
 type stubChatPluginClient struct {
-	mu     sync.Mutex
-	notifs []pluginapi.NotifySendParams
+	mu      sync.Mutex
+	notifs  []pluginapi.NotifySendParams
+	sendErr func(pluginapi.NotifySendParams) error
 }
 
 func (c *stubChatPluginClient) PollOnce(context.Context, string, pluginapi.ChatPollOnceParams) (pluginapi.ChatPollOnceResult, error) {
@@ -40,6 +46,11 @@ func (c *stubChatPluginClient) AckAction(context.Context, string, pluginapi.Chat
 func (c *stubChatPluginClient) SendNotification(_ context.Context, pluginID string, p pluginapi.NotifySendParams) (pluginapi.NotifySendResult, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.sendErr != nil {
+		if err := c.sendErr(p); err != nil {
+			return pluginapi.NotifySendResult{}, err
+		}
+	}
 	c.notifs = append(c.notifs, p)
 	return pluginapi.NotifySendResult{Delivered: true, MessageID: fmt.Sprintf("m-%d", len(c.notifs)), Provider: pluginID}, nil
 }
@@ -316,4 +327,154 @@ func TestChatSurfaceMultiPluginNotifyAndWatchPusher(t *testing.T) {
 	if got := len(clients["vrn-plugin-chat-beta"].snapshotNotifs()); got != 2 {
 		t.Fatalf("beta notifications after card push = %d, want 2", got)
 	}
+}
+
+func setupChatCardTestApp(t *testing.T, sendErr func(pluginapi.NotifySendParams) error) (*App, *stubChatPluginClient, int64) {
+	t.Helper()
+	requireDeskPostgres(t)
+	a := openSharedProjectApp(t, filepath.Join(t.TempDir(), "data"), "", "main")
+	ctx := t.Context()
+
+	client := &stubChatPluginClient{sendErr: sendErr}
+	src := stubChatPluginSource{descs: []plugindesk.ChatPluginDescriptor{makeStubChatDesc("vrn-plugin-chat-e2e", "ch-e2e")}}
+	mgr := plugindesk.NewChatBridgeManager(plugindesk.ChatBridgeManagerConfig{
+		ProjectID:    "proj-e2e-cards",
+		Source:       src,
+		Facade:       plugindesk.UnimplementedDeskChatFacade{},
+		PollInterval: 500 * time.Millisecond,
+		ClientFactory: func(_ *plugins.Registry, _ plugindesk.ChatPluginDescriptor, _ plugindesk.ChatBridgeConfig) (plugindesk.ChatPluginClient, func(context.Context) error, error) {
+			return client, nil, nil
+		},
+	})
+	mgr.ReconcileAll(ctx)
+	t.Cleanup(func() { _ = mgr.Close(context.Background()) })
+	a.plugins = plugindesk.NewRuntimeWithChatManager("proj-e2e-cards", mgr)
+
+	q := dbgen.New(a.db)
+	sess, err := q.CoordinatorChiefCreateSession(ctx, dbgen.CoordinatorChiefCreateSessionParams{ProjectKey: a.coordination().ChiefEngine().ProjectKey(), ProfileID: "agy"})
+	if err != nil {
+		t.Fatalf("create chief session: %v", err)
+	}
+	turn, err := q.CoordinatorChiefInsertTurn(ctx, dbgen.CoordinatorChiefInsertTurnParams{SessionID: sess.ID, TriggerBatchID: "e2e-card-batch", TriggerKinds: []byte(`["operator_message"]`), TriggerRev: 1, InputDigest: "d-e2e"})
+	if err != nil {
+		t.Fatalf("insert chief turn: %v", err)
+	}
+	return a, client, turn.ID
+}
+
+func TestChatCardStreamEventEndToEndPlanProposal(t *testing.T) {
+	a, client, turnID := setupChatCardTestApp(t, nil)
+	ctx := t.Context()
+	q := dbgen.New(a.db)
+
+	longTitle := "План: " + strings.Repeat("очень длинный заголовок ", 20)
+	longSummary := strings.Repeat("подробное описание предложения плана без задачи ", 60)
+	planCard, err := q.CoordinatorCardInsert(ctx, dbgen.CoordinatorCardInsertParams{
+		TurnID: turnID, Kind: "plan_proposal", Priority: 1, RiskLevel: "medium", Confidentiality: "public",
+		DedupeKey: "e2e-plan-proposal-1", StateDigest: "d-plan-1", TaskKey: "", Title: longTitle, Summary: longSummary,
+		Rationale: []byte(`[]`), ProposedAction: []byte(`{}`),
+	})
+	if err != nil {
+		t.Fatalf("insert plan_proposal card: %v", err)
+	}
+	handleChatCardStreamEvent(ctx, a, coordination.StreamEvent{Rev: 10, Kind: "coordinator_card", Request: planCard.ID})
+
+	notifs := client.snapshotNotifs()
+	if len(notifs) != 1 {
+		t.Fatalf("plan_proposal notifications = %d, want 1", len(notifs))
+	}
+	ev := notifs[0].Event
+	if err := ev.Validate(); err != nil {
+		t.Fatalf("delivered plan_proposal event failed Validate(): %v", err)
+	}
+	if ev.TaskKey != "" {
+		t.Fatalf("TaskKey = %q, want empty", ev.TaskKey)
+	}
+	if ev.Attributes["card_kind"] != "plan_proposal" || ev.Attributes["gate_level"] != "CARD" {
+		t.Fatalf("unexpected attributes: %+v", ev.Attributes)
+	}
+	if got := utf8.RuneCountInString(ev.Title); got > pluginapi.MaxNotifyTitleRunes {
+		t.Fatalf("Title rune len = %d > %d", got, pluginapi.MaxNotifyTitleRunes)
+	}
+	if got := utf8.RuneCountInString(ev.Summary); got > pluginapi.MaxNotifySummaryRunes {
+		t.Fatalf("Summary rune len = %d > %d", got, pluginapi.MaxNotifySummaryRunes)
+	}
+}
+
+func TestChatCardStreamEventDeliveryErrorLogsAndContinues(t *testing.T) {
+	var failNext sync.Map
+	a, client, turnID := setupChatCardTestApp(t, func(p pluginapi.NotifySendParams) error {
+		if _, ok := failNext.Load(p.Event.Attributes["review_id"]); ok {
+			return errors.New("upstream 502\nsecret=" + "ghp_" + strings.Repeat("a", 36))
+		}
+		return nil
+	})
+	ctx := t.Context()
+	q := dbgen.New(a.db)
+
+	logBuf := &lockedLogBuffer{}
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+	failingCard, err := q.CoordinatorCardInsert(ctx, dbgen.CoordinatorCardInsertParams{
+		TurnID: turnID, Kind: "plan_proposal", Priority: 1, RiskLevel: "high", Confidentiality: "public",
+		DedupeKey: "e2e-fail-card-2", StateDigest: "d-fail-2", TaskKey: "VRN-1391", Title: "Failing card", Summary: "Will fail delivery",
+		Rationale: []byte(`[]`), ProposedAction: []byte(`{}`),
+	})
+	if err != nil {
+		t.Fatalf("insert failing card: %v", err)
+	}
+	okCard, err := q.CoordinatorCardInsert(ctx, dbgen.CoordinatorCardInsertParams{
+		TurnID: turnID, Kind: "plan_proposal", Priority: 1, RiskLevel: "low", Confidentiality: "public",
+		DedupeKey: "e2e-ok-card-3", StateDigest: "d-ok-3", TaskKey: "", Title: "Follow-up card", Summary: "Must still be delivered",
+		Rationale: []byte(`[]`), ProposedAction: []byte(`{}`),
+	})
+	if err != nil {
+		t.Fatalf("insert follow-up card: %v", err)
+	}
+	failNext.Store(fmt.Sprintf("card:%d", failingCard.ID), true)
+
+	startChatStreamSubscriber(a, sseTopicOperator, func(sCtx context.Context, sev coordination.StreamEvent) {
+		handleChatCardStreamEvent(sCtx, a, sev)
+	})
+	time.Sleep(50 * time.Millisecond)
+	a.stream.Publish(deskkit.StreamEvent{Rev: 11, Kind: "coordinator_card", Request: failingCard.ID})
+	a.stream.Publish(deskkit.StreamEvent{Rev: 12, Kind: "coordinator_card", Request: okCard.ID})
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(client.snapshotNotifs()) >= 1 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if got := len(client.snapshotNotifs()); got != 1 {
+		t.Fatalf("subscriber stopped or missed follow-up card after error: got %d notifs, want 1", got)
+	}
+	logged := logBuf.String()
+	wantCardID := fmt.Sprintf("card_id=%d", failingCard.ID)
+	if !strings.Contains(logged, wantCardID) || !strings.Contains(logged, "kind=plan_proposal") || !strings.Contains(logged, "task_key=VRN-1391") {
+		t.Fatalf("expected structured slog.Warn with %s, kind, task_key; got:\n%s", wantCardID, logged)
+	}
+	if strings.Contains(logged, "ghp_"+strings.Repeat("a", 8)) {
+		t.Fatalf("slog.Warn leaked secret in delivery error:\n%s", logged)
+	}
+}
+
+type lockedLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
