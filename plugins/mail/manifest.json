@@ -1,0 +1,159 @@
+{
+  "manifest_version": 1,
+  "id": "vrn-plugin-mail",
+  "name": "Vernier Exchange OWA Mail Plugin",
+  "version": "1.0.0",
+  "description": "Out-of-process Exchange 2016/2019 OWA (service.svc) plugin providing read-only mail/calendar tools, FileRef attachment staging, RAG sources, and optional Signal v1 polling",
+  "capabilities": [
+    "tools.provide",
+    "source.provide",
+    "sensor.poll",
+    "signal.mail"
+  ],
+  "permissions": {
+    "secrets": [
+      "password"
+    ]
+  },
+  "config_schema": {
+    "fields": [
+      {
+        "name": "base_url",
+        "type": "url",
+        "description": "Exchange OWA HTTPS base URL (e.g. https://owa.example.com, no credentials or query parameters)",
+        "required": true
+      },
+      {
+        "name": "username",
+        "type": "string",
+        "description": "NTLM mailbox login (e.g. DOMAIN\\user or user@example.com)",
+        "required": true,
+        "min_length": 1,
+        "max_length": 256
+      },
+      {
+        "name": "password",
+        "type": "string",
+        "description": "NTLM mailbox password supplied exclusively via the fd:3 secrets channel",
+        "required": true,
+        "secret": true,
+        "min_length": 1,
+        "max_length": 4096
+      },
+      {
+        "name": "resolve_ip",
+        "type": "string",
+        "description": "Optional IPv4/IPv6 address override for TCP dialing while preserving TLS SNI from base_url",
+        "max_length": 64
+      },
+      {
+        "name": "bypass_proxy",
+        "type": "bool",
+        "description": "Bypass system HTTP_PROXY/HTTPS_PROXY environment variables for direct NTLM connections",
+        "default": true
+      },
+      {
+        "name": "ca_cert_pem",
+        "type": "string",
+        "description": "Optional PEM-encoded corporate Root CA certificate bundle appended to system roots",
+        "max_length": 65536
+      },
+      {
+        "name": "locale",
+        "type": "string",
+        "description": "OWA locale used during initial languageselection handshake",
+        "default": "ru-RU",
+        "max_length": 32
+      },
+      {
+        "name": "timezone",
+        "type": "string",
+        "description": "Exchange Windows timezone ID for OWA service.svc requests",
+        "default": "Russian Standard Time",
+        "max_length": 128
+      },
+      {
+        "name": "user_agent",
+        "type": "string",
+        "description": "Optional browser User-Agent header required by Exchange OWA",
+        "max_length": 512
+      },
+      {
+        "name": "allowed_folders",
+        "type": "string_list",
+        "description": "Optional allowlist of mailbox folders visible to agents (empty allows all folders)",
+        "max_length": 128
+      },
+      {
+        "name": "source_folders",
+        "type": "string_list",
+        "description": "Mailbox folders exposed via source/list for knowledge indexing (defaults to inbox)",
+        "max_length": 128
+      },
+      {
+        "name": "poll_enabled",
+        "type": "bool",
+        "description": "Enable inbound Signal v1 polling of mailbox messages (disabled by default)",
+        "default": false
+      },
+      {
+        "name": "poll_folders",
+        "type": "string_list",
+        "description": "Mailbox folders monitored when poll_enabled is true (defaults to inbox)",
+        "max_length": 128
+      },
+      {
+        "name": "poll_subject_filter",
+        "type": "string",
+        "description": "Optional case-insensitive subject substring filter for inbound polling",
+        "max_length": 256
+      },
+      {
+        "name": "poll_sender_allowlist",
+        "type": "string_list",
+        "description": "Optional sender email or @domain allowlist for inbound polling",
+        "max_length": 256
+      },
+      {
+        "name": "poll_interval_seconds",
+        "type": "int",
+        "description": "Polling interval in seconds when poll_enabled is true",
+        "default": 120,
+        "min": 30,
+        "max": 3600
+      },
+      {
+        "name": "max_attachment_bytes",
+        "type": "int",
+        "description": "Maximum downloadable attachment size in bytes",
+        "default": 16777216,
+        "min": 1024,
+        "max": 67108864
+      },
+      {
+        "name": "max_body_bytes",
+        "type": "int",
+        "description": "Maximum plain-text message body size returned in bytes",
+        "default": 65536,
+        "min": 1024,
+        "max": 262144
+      },
+      {
+        "name": "timeout_seconds",
+        "type": "int",
+        "description": "Per-request HTTP timeout in seconds",
+        "default": 30,
+        "min": 5,
+        "max": 120
+      },
+      {
+        "name": "attachment_export_dir",
+        "type": "string",
+        "description": "Optional confined directory for mail.save_attachment (empty disables disk export fail-closed)",
+        "max_length": 512
+      }
+    ]
+  },
+  "min_protocol": 1,
+  "max_protocol": 1
+}
