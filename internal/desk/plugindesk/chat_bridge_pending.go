@@ -45,6 +45,7 @@ func (b *ChatBridge) handlePendingCommand(ctx context.Context, cmd pluginapi.Ing
 		return errors.New("список ожидающих решений недоступен")
 	}
 	part := partitionChatPending(cards, items, chatMaxPendingA1Items)
+	qOpts := b.collectPendingQuestionOptions(ctx, part.a1)
 	var btns [][]pluginapi.ChatButton
 	if part.total > 0 && b.canRemoteDecide(pluginapi.ChatChannelScope(cmd.ChatType)) {
 		var merges ChatMergeList
@@ -55,7 +56,7 @@ func (b *ChatBridge) handlePendingCommand(ctx context.Context, cmd pluginapi.Ing
 		}
 		btns = buildChatPendingButtons(ctx, b, part, merges)
 	}
-	chatSetMD(ctx, formatChatPendingPartitionMarkdown(part, b.redactionMode), btns)
+	chatSetMD(ctx, formatChatPendingPartitionMarkdown(part, qOpts, b.redactionMode), btns)
 	return nil
 }
 
@@ -63,7 +64,7 @@ func (b *ChatBridge) handlePendingCommand(ctx context.Context, cmd pluginapi.Ing
 // A3 blockers, A4 merges, A2 reviews, incoming public proposals, and A1 questions.
 // Private cards and private pending items are dropped fail-closed.
 func RenderChatPendingMarkdown(cards []ChatActionCard, items []ChatPendingItem, redaction pluginapi.NotifyRedactionMode) string {
-	return formatChatPendingPartitionMarkdown(partitionChatPending(cards, items, chatMaxPendingA1Items), redaction)
+	return formatChatPendingPartitionMarkdown(partitionChatPending(cards, items, chatMaxPendingA1Items), nil, redaction)
 }
 
 func partitionChatPending(cards []ChatActionCard, items []ChatPendingItem, maxA1 int) chatPendingPartition {
@@ -127,7 +128,7 @@ func chatPendingItemReviewID(it ChatPendingItem) int64 {
 	return 0
 }
 
-func formatChatPendingPartitionMarkdown(p chatPendingPartition, redaction pluginapi.NotifyRedactionMode) string {
+func formatChatPendingPartitionMarkdown(p chatPendingPartition, questionOpts map[string][]string, redaction pluginapi.NotifyRedactionMode) string {
 	if p.total == 0 {
 		return "Очередь решений пуста."
 	}
@@ -164,9 +165,37 @@ func formatChatPendingPartitionMarkdown(p chatPendingPartition, redaction plugin
 			true:  fmt.Sprintf("💬 Вопросы (A1, показаны %d из %d)", len(p.a1), p.totalA1),
 			false: "💬 Вопросы (A1)",
 		}[p.totalA1 > len(p.a1)]
-		sec = append(sec, formatChatPendingSectionMD(hdr, p.a1, redaction), chatA1ReplyHint)
+		sec = append(sec, formatChatPendingQuestionsMD(hdr, p.a1, questionOpts, redaction), chatA1ReplyHint)
 	}
 	return strings.Join(sec, "\n\n")
+}
+
+func formatChatPendingQuestionsMD(title string, items []ChatPendingItem, questionOpts map[string][]string, redaction pluginapi.NotifyRedactionMode) string {
+	lines := make([]string, 1, len(items)+1)
+	lines[0] = "**" + title + "**"
+	for _, it := range items {
+		line := "• " + mdCode(cmp.Or(chatFormatTaskRef(it.TaskKey, it.Part), "Vernier"))
+		qid := chatSanitizeSingleLine(it.QuestionID, 32)
+		if it.ReviewID > 0 {
+			line += fmt.Sprintf(" · review #%d", it.ReviewID)
+		} else if qid != "" {
+			line += " · #" + qid
+		}
+		if redaction != pluginapi.NotifyRedactionMetadataOnly {
+			if t := chatSanitizeSingleLine(cmp.Or(it.Title, it.Summary), 120); t != "" {
+				line += " — " + t
+			}
+		}
+		lines = append(lines, line)
+		if redaction != pluginapi.NotifyRedactionMetadataOnly && qid != "" {
+			for i, opt := range questionOpts[qid] {
+				if clean := chatSanitizeSingleLine(opt, chatMaxQuestionOptionRunes); clean != "" {
+					lines = append(lines, fmt.Sprintf("  %d. %s", i+1, clean))
+				}
+			}
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 func formatChatPendingProposalsMD(items []ChatPendingItem, redaction pluginapi.NotifyRedactionMode) string {
@@ -359,9 +388,22 @@ func appendPendingMergeButtons(rows [][]pluginapi.ChatButton, active int, a4 []C
 	return rows, active
 }
 
-func (b *ChatBridge) buildCompactQuestionPendingRows(ctx context.Context, it ChatPendingItem, maxRows int) [][]pluginapi.ChatButton {
-	qid := strings.TrimSpace(it.QuestionID)
-	if b == nil || b.redactionMode == pluginapi.NotifyRedactionMetadataOnly || !chatNumericIDRe.MatchString(qid) || maxRows <= 0 {
+func (b *ChatBridge) collectPendingQuestionOptions(ctx context.Context, items []ChatPendingItem) map[string][]string {
+	if b == nil || b.redactionMode == pluginapi.NotifyRedactionMetadataOnly || len(items) == 0 {
+		return nil
+	}
+	out := make(map[string][]string, len(items))
+	for _, it := range items {
+		if opts := b.resolvePendingQuestionOptions(ctx, it.QuestionID); len(opts) > 0 {
+			out[strings.TrimSpace(it.QuestionID)] = opts
+		}
+	}
+	return out
+}
+
+func (b *ChatBridge) resolvePendingQuestionOptions(ctx context.Context, rawQID string) []string {
+	qid := strings.TrimSpace(rawQID)
+	if b == nil || b.redactionMode == pluginapi.NotifyRedactionMetadataOnly || !chatNumericIDRe.MatchString(qid) {
 		return nil
 	}
 	b.mu.Lock()
@@ -375,6 +417,15 @@ func (b *ChatBridge) buildCompactQuestionPendingRows(ctx context.Context, it Cha
 			}
 		}
 	}
+	return opts
+}
+
+func (b *ChatBridge) buildCompactQuestionPendingRows(ctx context.Context, it ChatPendingItem, maxRows int) [][]pluginapi.ChatButton {
+	qid := strings.TrimSpace(it.QuestionID)
+	if maxRows <= 0 {
+		return nil
+	}
+	opts := b.resolvePendingQuestionOptions(ctx, qid)
 	if len(opts) == 0 {
 		return nil
 	}

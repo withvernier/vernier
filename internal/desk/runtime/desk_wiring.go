@@ -324,19 +324,6 @@ func (b *ChatDeskBridge) SendCoordinatorPrompt(ctx context.Context, text string)
 	}
 	return cmp.Or(strings.TrimSpace(summary), map[bool]string{true: fmt.Sprintf("Координатор обработал запрос (карточек: %d).", cards), false: "Сообщение передано Координатору."}[cards > 0]), nil
 }
-func (b *ChatDeskBridge) AnswerQuestion(ctx context.Context, taskKey, questionID, text string) (string, error) {
-	q, err := b.queries()
-	letterID, pErr := strconv.ParseInt(strings.TrimSpace(questionID), 10, 64)
-	if err := cmp.Or(err, pErr); err != nil || letterID <= 0 {
-		return "", cmp.Or(err, errors.New("chat bridge: invalid question_id"))
-	}
-	if rev, rErr := q.GetDeskRev(ctx); rErr != nil {
-		err = rErr
-	} else {
-		err = b.deps.ApplyAnswer(ChatOperatorContext(ctx), strings.TrimSpace(taskKey), letterID, strings.TrimSpace(text), rev)
-	}
-	return fmt.Sprintf("Ответ на вопрос #%d записан.", letterID), err
-}
 func (b *ChatDeskBridge) GetShiftStatus(ctx context.Context) (string, error) {
 	q, err := b.queries()
 	if err != nil {
