@@ -202,7 +202,7 @@ func applyChange(a *App, ctx context.Context, c Command) (transaction.Result, er
 		if err != nil {
 			return err
 		}
-		if a.notifier != nil || hasActiveTelegramBridge(a) {
+		if a.notifier != nil || hasActiveChatBridge(a) {
 			event = buildNotifyEvent(ctx, tx, c, result, nextRev)
 		}
 		return nil
@@ -226,7 +226,7 @@ func publishChangeResult(ctx context.Context, a *App, c Command, result *transac
 	if event != nil && a.notifier != nil {
 		a.notifier.Notify(*event)
 	}
-	notifyTelegramBridge(a, event)
+	notifyChatBridges(a, event)
 	if (c.Action == "approve" || c.Action == "decide_batch") && a.db != nil && len(a.repos) > 0 && ctx.Err() == nil && !runtimeconfig.BoolValue(effectiveDeskGitConfig().AutoFetch, false) {
 		obsCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
@@ -246,17 +246,17 @@ func effectiveDeskGitConfig() runtimeconfig.Git {
 	return runtimeconfig.Git{}
 }
 
-func hasActiveTelegramBridge(a *App) bool {
+func hasActiveChatBridge(a *App) bool {
 	rt := currentPlugins(a)
-	return rt != nil && rt.TelegramBridge() != nil
+	return rt != nil && rt.HasActiveChatBridge()
 }
 
-func notifyTelegramBridge(a *App, event *NotifyEvent) {
+func notifyChatBridges(a *App, event *NotifyEvent) {
 	if event == nil || event.Private {
 		return
 	}
 	rt := currentPlugins(a)
-	if rt == nil || rt.TelegramBridge() == nil {
+	if rt == nil || !rt.HasActiveChatBridge() {
 		return
 	}
 	rt.NotifyDeskEvent(plugindesk.DeskNotifyPayload{
