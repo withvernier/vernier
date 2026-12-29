@@ -335,7 +335,7 @@ func init() {
 type EvaluateCmd struct {
 	Ref            string        `name:"ref" default:"HEAD" help:"Git-ссылка или SHA проверяемого результата."`
 	Dir            string        `name:"dir" default:"." help:"Каталог репозитория."`
-	Timeout        time.Duration `name:"timeout" default:"2m" help:"Тайм-аут выполнения проверок."`
+	Timeout        time.Duration `name:"timeout" default:"5m" help:"Тайм-аут выполнения проверок (автоувеличивается при большем -timeout внутри -cmd, если не задан явно)."`
 	Base           string        `name:"base" help:"Базовая Git-ссылка или SHA."`
 	CompareBase    bool          `name:"compare-base" help:"Сравнить код возврата -cmd с базовым коммитом."`
 	Mutate         bool          `name:"mutate" help:"Включить diff-scoped мутационное тестирование после зелёного прогона."`
@@ -349,32 +349,35 @@ type EvaluateCmd struct {
 	Cmd            []string      `name:"cmd" sep:"none" help:"Команда проверки (повторяемая)."`
 	RunTrap        string        `name:"run" hidden:""`
 	ExtraArgs      []string      `arg:"" optional:"" hidden:""`
-	hasRunTrap     bool
+	hasRunTrap      bool
+	timeoutExplicit bool
 }
 
 func (c *EvaluateCmd) AfterApply(kctx *kong.Context) error {
 	c.hasRunTrap = isKongFlagExplicit(kctx, "run")
+	c.timeoutExplicit = isKongFlagExplicit(kctx, "timeout")
 	return nil
 }
 
 func (c *EvaluateCmd) toOpts() codecheck.EvaluateOptions {
 	return codecheck.EvaluateOptions{
-		Ref:            c.Ref,
-		Dir:            c.Dir,
-		Timeout:        c.Timeout,
-		Base:           c.Base,
-		CompareBase:    c.CompareBase,
-		Mutate:         c.Mutate,
-		MutateBase:     c.MutateBase,
-		MutateMax:      c.MutateMax,
-		MutateMinScore: c.MutateMinScore,
-		Runner:         c.Runner,
-		Pkg:            c.Pkg,
-		Test:           c.Test,
-		Scenarios:      c.Scenario,
-		Cmds:           c.Cmd,
-		HasRunTrap:     c.hasRunTrap || c.RunTrap != "",
-		ExtraArgs:      c.ExtraArgs,
+		Ref:             c.Ref,
+		Dir:             c.Dir,
+		Timeout:         c.Timeout,
+		TimeoutExplicit: c.timeoutExplicit,
+		Base:            c.Base,
+		CompareBase:     c.CompareBase,
+		Mutate:          c.Mutate,
+		MutateBase:      c.MutateBase,
+		MutateMax:       c.MutateMax,
+		MutateMinScore:  c.MutateMinScore,
+		Runner:          c.Runner,
+		Pkg:             c.Pkg,
+		Test:            c.Test,
+		Scenarios:       c.Scenario,
+		Cmds:            c.Cmd,
+		HasRunTrap:      c.hasRunTrap || c.RunTrap != "",
+		ExtraArgs:       c.ExtraArgs,
 	}
 }
 

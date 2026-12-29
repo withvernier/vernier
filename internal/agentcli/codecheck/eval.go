@@ -48,28 +48,121 @@ type RegressionCLIReport struct {
 	ArtifactRecorded bool                        `json:"artifact_recorded,omitempty"`
 }
 
+const (
+	// DefaultEvaluateTimeout is the default execution timeout for vrn agent evaluate.
+	DefaultEvaluateTimeout = eval.DefaultTimeout
+	// EvalCmdTimeoutHeadroom is added on top of an embedded -cmd timeout when auto-extending the default timeout.
+	EvalCmdTimeoutHeadroom = 30 * time.Second
+	// MaxAutoEvaluateTimeout caps automatic timeout extension derived from -cmd arguments.
+	MaxAutoEvaluateTimeout = 1 * time.Hour
+)
+
 const evaluateUsage = `использование:
   vrn agent evaluate [-ref HEAD] [-dir DIR] [-timeout 5m] [-compare-base [-base BASE]] [-mutate [-mutate-base REF] [-mutate-max 16] [-mutate-min-score 0]] [-scenario NAME ...] -cmd "<cmd>" [-cmd ...]
   vrn agent evaluate -base BASE [-ref HEAD] [-dir DIR] [-timeout 5m] -pkg PKG -test TEST [-runner go|bun|junit] [-scenario NAME ...]`
 
 type EvaluateOptions struct {
-	Ref            string
-	Dir            string
-	Timeout        time.Duration
-	Base           string
-	CompareBase    bool
-	Mutate         bool
-	MutateBase     string
-	MutateMax      int
-	MutateMinScore float64
-	Runner         string
-	Pkg            string
-	Test           string
-	Scenario       string
-	Scenarios      []string
-	Cmds           []string
-	HasRunTrap     bool
-	ExtraArgs      []string
+	Ref             string
+	Dir             string
+	Timeout         time.Duration
+	TimeoutExplicit bool
+	Base            string
+	CompareBase     bool
+	Mutate          bool
+	MutateBase      string
+	MutateMax       int
+	MutateMinScore  float64
+	Runner          string
+	Pkg             string
+	Test            string
+	Scenario        string
+	Scenarios       []string
+	Cmds            []string
+	HasRunTrap      bool
+	ExtraArgs       []string
+}
+
+// ResolveEvaluateTimeout computes the effective evaluation timeout.
+// An explicitly supplied -timeout always takes precedence over both DefaultEvaluateTimeout
+// and any -timeout/--timeout flag embedded inside -cmd.
+func ResolveEvaluateTimeout(timeout time.Duration, explicit bool, cmds []string) (time.Duration, error) {
+	if explicit {
+		if timeout <= 0 {
+			return 0, errors.New("параметр -timeout должен быть больше 0")
+		}
+		return timeout, nil
+	}
+	if timeout < 0 {
+		return 0, errors.New("параметр -timeout должен быть больше 0")
+	}
+	if timeout == 0 {
+		timeout = DefaultEvaluateTimeout
+	}
+	if cmdTimeout := ExtractMaxCmdTimeout(cmds); cmdTimeout > timeout {
+		extended := cmdTimeout + EvalCmdTimeoutHeadroom
+		if extended > MaxAutoEvaluateTimeout {
+			extended = MaxAutoEvaluateTimeout
+		}
+		if extended > timeout {
+			timeout = extended
+		}
+	}
+	return timeout, nil
+}
+
+// ExtractMaxCmdTimeout returns the largest positive Go-duration -timeout/--timeout flag
+// embedded in the given command strings, or 0 if none is found.
+func ExtractMaxCmdTimeout(cmds []string) time.Duration {
+	var best time.Duration
+	for _, cmd := range cmds {
+		if d := extractCmdTimeout(cmd); d > best {
+			best = d
+		}
+	}
+	return best
+}
+
+func extractCmdTimeout(cmd string) time.Duration {
+	var best time.Duration
+	fields := strings.Fields(cmd)
+	for i := 0; i < len(fields); i++ {
+		tok := strings.Trim(fields[i], `"'`+";&|()")
+		switch {
+		case tok == "-timeout" || tok == "--timeout":
+			if i+1 < len(fields) {
+				if d, ok := parseDurationToken(fields[i+1]); ok {
+					if d > best {
+						best = d
+					}
+					i++
+				}
+			}
+		case strings.HasPrefix(tok, "-timeout="):
+			if d, ok := parseDurationToken(strings.TrimPrefix(tok, "-timeout=")); ok && d > best {
+				best = d
+			}
+		case strings.HasPrefix(tok, "--timeout="):
+			if d, ok := parseDurationToken(strings.TrimPrefix(tok, "--timeout=")); ok && d > best {
+				best = d
+			}
+		}
+	}
+	return best
+}
+
+func parseDurationToken(raw string) (time.Duration, bool) {
+	cleaned := strings.TrimLeft(raw, `"'(`)
+	if idx := strings.IndexAny(cleaned, `"'`+";&|)"); idx >= 0 {
+		cleaned = cleaned[:idx]
+	}
+	if cleaned == "" {
+		return 0, false
+	}
+	d, err := time.ParseDuration(cleaned)
+	if err != nil || d <= 0 {
+		return 0, false
+	}
+	return d, true
 }
 
 func RunEvaluate(ctx context.Context, c deskclient.Client, hooks EvaluateHooks, opts EvaluateOptions, out io.Writer) error {
@@ -84,10 +177,6 @@ func RunEvaluate(ctx context.Context, c deskclient.Client, hooks EvaluateHooks, 
 	if len(opts.ExtraArgs) > 0 {
 		return errors.New(evaluateUsage)
 	}
-	timeout := opts.Timeout
-	if timeout <= 0 {
-		return errors.New("параметр -timeout должен быть больше 0")
-	}
 	cmds := make([]string, 0, len(opts.Cmds))
 	for _, raw := range opts.Cmds {
 		trimmed := strings.TrimSpace(raw)
@@ -95,6 +184,10 @@ func RunEvaluate(ctx context.Context, c deskclient.Client, hooks EvaluateHooks, 
 			return errors.New(evaluateUsage)
 		}
 		cmds = append(cmds, trimmed)
+	}
+	timeout, err := ResolveEvaluateTimeout(opts.Timeout, opts.TimeoutExplicit, cmds)
+	if err != nil {
+		return err
 	}
 
 	ref := opts.Ref

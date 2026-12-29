@@ -1,14 +1,21 @@
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import * as React from "react";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
 import type { ChatSettingsSection } from "@/features/coordinator/chat-settings-drawer";
+import {
+  buildModalOverlayPanelVariants,
+  buildOverlayBackdropVariants,
+  type ChatPanelLayout,
+  resolveChatPanelMotion,
+  resolveChatPanelWidthSpec,
+  resolveReducedMotionPreference,
+} from "@/features/desk/desk-overlay-animations";
 import type { DeskSheet } from "@/features/desk/sliding-desk";
 import type { FrictionTaskDraft } from "@/features/desk/today-shift-friction";
 import type { TodayShiftOverlayProps } from "@/features/desk/today-shift-overlay";
 import { OverlaySurface } from "@/components/ui/overlay-shell";
 import { cn } from "@/lib/cn";
 import { useT } from "@/lib/i18n";
-import { OVERLAY_BACKDROP_VARIANTS, OVERLAY_PANEL_VARIANTS } from "@/lib/motion";
 import type { GraphNode, RealityGraph } from "@/lib/reality-graph";
 import type { StreamEntity } from "@/lib/stream-items";
 
@@ -158,6 +165,28 @@ function useOverlayFocusTrap(
   }, [modeKind, stageRef]);
 }
 
+function useOverlayEscapeDismiss(active: boolean, onDismiss: () => void) {
+  React.useEffect(() => {
+    if (!active || typeof window === "undefined") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.repeat || event.key !== "Escape") {
+        return;
+      }
+      if (
+        typeof document !== "undefined" &&
+        typeof document.querySelector === "function" &&
+        document.querySelector('[data-slot="dialog-content"], [data-popup-open], [role="menu"]')
+      ) {
+        return;
+      }
+      event.preventDefault();
+      onDismiss();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [active, onDismiss]);
+}
+
 export interface DeskOverlayStageProps {
   mode: DeskOverlayMode;
   onClose: () => void;
@@ -207,8 +236,8 @@ function renderOverlayContent(
   props: DeskOverlayStageProps & {
     mode: Exclude<DeskOverlayMode, null>;
     openDocIds: string[];
-    chatLayout: "drawer" | "expanded";
-    onChatLayoutChange: (next: "drawer" | "expanded") => void;
+    chatLayout: ChatPanelLayout;
+    onChatLayoutChange: (next: ChatPanelLayout) => void;
     onChatSessionsOpenChange: (open: boolean) => void;
   },
   tr: ReturnType<typeof useT>,
@@ -299,12 +328,14 @@ function DeskOverlayPanel(
   props: DeskOverlayStageProps & {
     mode: Exclude<DeskOverlayMode, null>;
     openDocIds: string[];
-    chatLayout: "drawer" | "expanded";
-    onChatLayoutChange: (next: "drawer" | "expanded") => void;
+    chatLayout: ChatPanelLayout;
+    onChatLayoutChange: (next: ChatPanelLayout) => void;
+    isChatMinimized: boolean;
+    reducedMotion: boolean;
   },
 ) {
   const tr = useT();
-  const { chatLayout, onChatLayoutChange } = props;
+  const { chatLayout, onChatLayoutChange, isChatMinimized, reducedMotion } = props;
   const [chatSessionsOpen, setChatSessionsOpen] = React.useState(false);
   const isChatMode = props.mode.kind === "chat" || props.mode.kind === "coordinator";
   const panelKey =
@@ -313,24 +344,64 @@ function DeskOverlayPanel(
       : props.mode.kind === "knowledge" || props.mode.kind === "graph"
         ? "territory"
         : props.mode.kind;
-  const panelWidthClass = isChatMode
-    ? chatLayout === "drawer"
-      ? cn("self-end ml-auto", chatSessionsOpen ? "max-w-[1040px]" : "max-w-[840px]")
-      : "self-center max-w-[1220px]"
-    : OVERLAY_WIDTH_BY_KIND[props.mode.kind];
+
+  if (isChatMode) {
+    const widthSpec = resolveChatPanelWidthSpec(chatLayout, chatSessionsOpen);
+    const chatMotion = resolveChatPanelMotion({
+      layout: chatLayout,
+      sessionsOpen: chatSessionsOpen,
+      minimized: isChatMinimized,
+      reducedMotion,
+    });
+    return (
+      <motion.div
+        key={`overlay-${panelKey}`}
+        data-desk-overlay-panel={props.mode.kind}
+        data-chat-panel-layout={chatLayout}
+        data-chat-panel-minimized={isChatMinimized ? "true" : "false"}
+        data-chat-reduced-motion={reducedMotion ? "true" : "false"}
+        initial={chatMotion.initial}
+        animate={chatMotion.animate}
+        exit={chatMotion.exit}
+        transition={chatMotion.transition}
+        style={{ transformOrigin: chatMotion.transformOrigin }}
+        inert={isChatMinimized || undefined}
+        onClick={(e) => e.stopPropagation()}
+        className={cn(
+          "flex h-full max-h-[920px] w-full flex-col",
+          isChatMinimized ? "pointer-events-none select-none" : "pointer-events-auto",
+          widthSpec.alignmentClass,
+          widthSpec.maxWidthClass,
+        )}
+      >
+        <OverlaySurface>
+          {renderOverlayContent(
+            {
+              ...props,
+              chatLayout,
+              onChatLayoutChange,
+              onChatSessionsOpenChange: setChatSessionsOpen,
+            },
+            tr,
+          )}
+        </OverlaySurface>
+      </motion.div>
+    );
+  }
+
   return (
     <motion.div
       key={`overlay-${panelKey}`}
       data-desk-overlay-panel={props.mode.kind}
-      data-chat-panel-layout={isChatMode ? chatLayout : undefined}
-      variants={OVERLAY_PANEL_VARIANTS}
+      data-chat-reduced-motion={reducedMotion ? "true" : "false"}
+      variants={buildModalOverlayPanelVariants(reducedMotion)}
       initial="hidden"
       animate="visible"
       exit="exit"
       onClick={(e) => e.stopPropagation()}
       className={cn(
-        "pointer-events-auto flex h-full max-h-[920px] w-full flex-col transition-[max-width] duration-200",
-        panelWidthClass,
+        "pointer-events-auto flex h-full max-h-[920px] w-full flex-col",
+        OVERLAY_WIDTH_BY_KIND[props.mode.kind],
       )}
     >
       <OverlaySurface>
@@ -349,8 +420,10 @@ function DeskOverlayPanel(
 }
 
 export function DeskOverlayStage(props: DeskOverlayStageProps) {
-  const { mode, onClose, sheets, chatMinimized = false } = props;
-  const [chatLayout, setChatLayout] = React.useState<"drawer" | "expanded">("drawer");
+  const { mode, onClose, onMinimizeChat, sheets, chatMinimized = false } = props;
+  const [chatLayout, setChatLayout] = React.useState<ChatPanelLayout>("drawer");
+  const motionReducedPref = useReducedMotion();
+  const reducedMotion = resolveReducedMotionPreference(motionReducedPref);
   const openDocIds = React.useMemo(
     () =>
       sheets
@@ -359,10 +432,37 @@ export function DeskOverlayStage(props: DeskOverlayStageProps) {
     [sheets],
   );
   const isChatMode = mode?.kind === "chat" || mode?.kind === "coordinator";
-  const isFloatingDrawer = isChatMode && chatLayout === "drawer";
-  const isHiddenMinimized = isChatMode && chatMinimized;
+  const isChatDrawer = isChatMode && chatLayout === "drawer";
+  const isChatMinimized = isChatMode && chatMinimized;
+  const isTerritoryMode = mode?.kind === "knowledge" || mode?.kind === "graph";
   const stageRef = React.useRef<HTMLDivElement>(null);
-  useOverlayFocusTrap(stageRef, isFloatingDrawer || isHiddenMinimized ? null : (mode?.kind ?? null));
+  useOverlayFocusTrap(stageRef, isChatDrawer || isChatMinimized ? null : (mode?.kind ?? null));
+
+  const handleBackdropDismiss = React.useCallback(() => {
+    if (isChatMode) {
+      if (isChatMinimized) return;
+      if (onMinimizeChat) {
+        onMinimizeChat();
+        return;
+      }
+    }
+    onClose();
+  }, [isChatMode, isChatMinimized, onMinimizeChat, onClose]);
+
+  const handleEscapeDismiss = React.useCallback(() => {
+    if (isChatMode && onMinimizeChat) {
+      onMinimizeChat();
+      return;
+    }
+    onClose();
+  }, [isChatMode, onMinimizeChat, onClose]);
+
+  useOverlayEscapeDismiss(mode !== null && !isTerritoryMode && !isChatMinimized, handleEscapeDismiss);
+
+  const backdropVariants = React.useMemo(
+    () => buildOverlayBackdropVariants({ isChatDrawer, reducedMotion }),
+    [isChatDrawer, reducedMotion],
+  );
 
   return (
     <AnimatePresence>
@@ -372,20 +472,21 @@ export function DeskOverlayStage(props: DeskOverlayStageProps) {
           tabIndex={-1}
           key="desk-overlay-stage-backdrop"
           data-desk-overlay={mode.kind}
-          data-desk-overlay-blocking={isFloatingDrawer ? "false" : "true"}
-          data-desk-overlay-minimized={isHiddenMinimized ? "true" : "false"}
-          aria-hidden={isHiddenMinimized || undefined}
-          variants={OVERLAY_BACKDROP_VARIANTS}
+          data-desk-overlay-blocking={isChatDrawer || isChatMinimized ? "false" : "true"}
+          data-desk-overlay-minimized={isChatMinimized ? "true" : "false"}
+          data-desk-overlay-reduced-motion={reducedMotion ? "true" : "false"}
+          aria-hidden={isChatMinimized || undefined}
+          variants={backdropVariants}
           initial="hidden"
-          animate="visible"
+          animate={isChatMinimized ? "minimized" : "visible"}
           exit="exit"
-          onClick={isFloatingDrawer ? undefined : onClose}
+          onClick={isChatMinimized ? undefined : handleBackdropDismiss}
           className={cn(
             "inset-0 flex flex-col items-center p-3 sm:p-6 outline-none absolute z-40 justify-center",
-            isFloatingDrawer
-              ? "bg-transparent pointer-events-none"
+            isChatDrawer
+              ? "bg-canvas/25 dark:bg-canvas/35 backdrop-blur-[2px]"
               : "bg-canvas/45 dark:bg-canvas/52 backdrop-blur-[6px]",
-            isHiddenMinimized && "hidden pointer-events-none",
+            isChatMinimized ? "pointer-events-none" : "pointer-events-auto",
           )}
         >
           <AnimatePresence mode="wait">
@@ -395,6 +496,8 @@ export function DeskOverlayStage(props: DeskOverlayStageProps) {
               openDocIds={openDocIds}
               chatLayout={chatLayout}
               onChatLayoutChange={setChatLayout}
+              isChatMinimized={isChatMinimized}
+              reducedMotion={reducedMotion}
             />
           </AnimatePresence>
         </motion.div>
