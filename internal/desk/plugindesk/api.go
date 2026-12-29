@@ -548,17 +548,30 @@ func decodePluginJSON(body io.Reader, dst any, optional, disallowUnknown bool) e
 	return map[bool]error{true: nil, false: errors.New("trailing JSON data")}[dec.Decode(&struct{}{}) == io.EOF]
 }
 func writePluginErr(w http.ResponseWriter, r *http.Request, err error) {
-	status, msg := http.StatusInternalServerError, deskkit.InternalAPIErrorMessage
+	status, msg := mapPluginErr(err)
+	logPluginHTTPFailure(r, status, err)
+	deskkit.WriteSecurityError(w, r, status, msg)
+}
+func mapPluginErr(err error) (int, string) {
+	var rpcErr *pluginapi.RPCError
+	if errors.As(err, &rpcErr) && rpcErr != nil {
+		return mapPluginRPCErr(rpcErr)
+	}
 	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return http.StatusGatewayTimeout, deskkit.GatewayTimeoutAPIErrorMessage
 	case errors.Is(err, plugins.ErrPluginNotFound):
-		status, msg = http.StatusNotFound, "Плагин не найден."
+		return http.StatusNotFound, "Плагин не найден."
 	case errors.Is(err, plugins.ErrPluginDrifted), errors.Is(err, plugins.ErrPinMismatch), errors.Is(err, plugins.ErrSchemaDrift):
-		status, msg = http.StatusConflict, err.Error()
+		return http.StatusConflict, sanitizePluginHTTPDetail(err.Error(), "Обнаружено расхождение контрольной суммы плагина.")
 	case errors.Is(err, plugins.ErrUntrustedPlugin), errors.Is(err, plugins.ErrPluginNotExecutable), errors.Is(err, plugins.ErrUnsafeBinary),
 		errors.Is(err, pluginapi.ErrInvalidConfig), errors.Is(err, pluginapi.ErrInvalidConfigSchema):
-		status, msg = http.StatusBadRequest, err.Error()
+		return http.StatusBadRequest, sanitizePluginHTTPDetail(err.Error(), "Некорректная конфигурация или состояние плагина.")
 	case errors.Is(err, plugins.ErrSecretBoxUnavailable), errors.Is(err, security.ErrMissingMasterKey), errors.Is(err, security.ErrInvalidSecretKey):
-		status, msg = http.StatusServiceUnavailable, "Хранилище секретов плагинов недоступно: проверьте VRN_MASTER_KEY."
+		return http.StatusServiceUnavailable, "Хранилище секретов плагинов недоступно: проверьте VRN_MASTER_KEY."
+	case errors.Is(err, plugins.ErrTransportClosed), errors.Is(err, plugins.ErrProtocol), errors.Is(err, plugins.ErrPoolClosed):
+		return http.StatusBadGateway, sanitizePluginHTTPDetail(err.Error(), "Сбой транспорта плагина.")
+	default:
+		return http.StatusInternalServerError, deskkit.InternalAPIErrorMessage
 	}
-	deskkit.WriteSecurityError(w, r, status, msg)
 }

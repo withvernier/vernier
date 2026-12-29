@@ -1,8 +1,11 @@
 package plugindesk
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -204,22 +207,124 @@ func handleSourcesFetch(_ *Runtime, bridge *plugins.ToolsBridge, id string, _ bo
 }
 
 func writeToolsBridgeErr(w http.ResponseWriter, r *http.Request, err error) {
-	cleanMsg, _ := plugins.SanitizeEgressText(err.Error())
+	if chatIsNilError(err) {
+		writePluginErr(w, r, err)
+		return
+	}
+	var rpcErr *pluginapi.RPCError
+	if errors.As(err, &rpcErr) && rpcErr != nil {
+		status, detail := mapPluginRPCErr(rpcErr)
+		logPluginHTTPFailure(r, status, err)
+		deskkit.WriteSecurityError(w, r, status, detail)
+		return
+	}
+	cleanMsg := sanitizePluginHTTPDetail(err.Error(), deskkit.InternalAPIErrorMessage)
+	status := 0
 	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		status, cleanMsg = http.StatusGatewayTimeout, deskkit.GatewayTimeoutAPIErrorMessage
 	case errors.Is(err, plugins.ErrWriteToolApprovalRequired):
-		deskkit.WriteSecurityError(w, r, http.StatusForbidden, cleanMsg)
+		status = http.StatusForbidden
 	case errors.Is(err, plugins.ErrPluginNotFound), errors.Is(err, plugins.ErrToolNotFound):
-		deskkit.WriteSecurityError(w, r, http.StatusNotFound, cleanMsg)
+		status = http.StatusNotFound
 	case errors.Is(err, plugins.ErrPluginDrifted), errors.Is(err, plugins.ErrPinMismatch),
 		errors.Is(err, plugins.ErrSchemaDrift), errors.Is(err, plugins.ErrPluginDisabled):
-		deskkit.WriteSecurityError(w, r, http.StatusConflict, cleanMsg)
+		status = http.StatusConflict
 	case errors.Is(err, plugins.ErrCapabilityUnavailable), errors.Is(err, plugins.ErrUntrustedPlugin),
 		errors.Is(err, pluginapi.ErrInvalidToolCall), errors.Is(err, pluginapi.ErrInvalidToolSpec),
 		errors.Is(err, pluginapi.ErrInvalidSourceURI), errors.Is(err, pluginapi.ErrInvalidSourceRequest):
-		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, cleanMsg)
-	case errors.Is(err, plugins.ErrInvalidToolOutput):
-		deskkit.WriteSecurityError(w, r, http.StatusBadGateway, cleanMsg)
+		status = http.StatusBadRequest
+	case errors.Is(err, plugins.ErrInvalidToolOutput), errors.Is(err, plugins.ErrTransportClosed),
+		errors.Is(err, plugins.ErrProtocol), errors.Is(err, plugins.ErrPoolClosed):
+		status = http.StatusBadGateway
 	default:
 		writePluginErr(w, r, err)
+		return
 	}
+	logPluginHTTPFailure(r, status, err)
+	deskkit.WriteSecurityError(w, r, status, cleanMsg)
+}
+
+func mapPluginRPCErr(rpcErr *pluginapi.RPCError) (int, string) {
+	if rpcErr == nil {
+		return http.StatusBadGateway, "Внутренняя ошибка плагина."
+	}
+	msg := sanitizePluginHTTPDetail(rpcErr.Message, "")
+	switch rpcErr.Code {
+	case pluginapi.ErrCodeInvalidParams, pluginapi.ErrCodeInvalidRequest, pluginapi.ErrCodeParse:
+		return http.StatusBadRequest, cmp.Or(msg, "Некорректные параметры запроса к плагину.")
+	case pluginapi.ErrCodeMethodNotFound:
+		return http.StatusNotFound, cmp.Or(msg, "Метод плагина не найден.")
+	case pluginapi.ErrCodeCapabilityDenied:
+		return http.StatusForbidden, cmp.Or(msg, "Плагин отклонил доступ или учётные данные.")
+	case pluginapi.ErrCodePayloadTooLarge:
+		return http.StatusRequestEntityTooLarge, cmp.Or(msg, "Превышен допустимый размер данных плагина.")
+	case pluginapi.ErrCodeTimeout:
+		return http.StatusGatewayTimeout, cmp.Or(msg, deskkit.GatewayTimeoutAPIErrorMessage)
+	case pluginapi.ErrCodeNotInitialized, pluginapi.ErrCodeUnavailable:
+		return http.StatusServiceUnavailable, cmp.Or(msg, "Плагин или внешний источник временно недоступен.")
+	case pluginapi.ErrCodeInternal:
+		return http.StatusBadGateway, cmp.Or(msg, "Внутренняя ошибка плагина.")
+	default:
+		return http.StatusBadGateway, cmp.Or(msg, fmt.Sprintf("Ошибка RPC плагина (код %d).", rpcErr.Code))
+	}
+}
+
+func sanitizePluginHTTPDetail(raw, fallback string) string {
+	clean, _ := plugins.SanitizeEgressText(raw)
+	clean = sanitizeDeskSingleLine(clean, 512)
+	if clean == "" {
+		return fallback
+	}
+	if plugins.CheckOutboundCommentSafe(clean) != nil {
+		return cmp.Or(fallback, chatErrRedactedLogMsg)
+	}
+	return clean
+}
+
+func sanitizePluginLogErr(err error) string {
+	if chatIsNilError(err) {
+		return "nil error"
+	}
+	clean, _ := plugins.SanitizeEgressText(err.Error())
+	clean = sanitizeDeskSingleLine(clean, 512)
+	if clean == "" {
+		return "unknown plugin error"
+	}
+	if plugins.CheckOutboundCommentSafe(clean) != nil {
+		return chatErrRedactedLogMsg
+	}
+	return clean
+}
+
+func logPluginHTTPFailure(r *http.Request, status int, err error) {
+	method, path, pluginID := "", "", ""
+	if r != nil {
+		method = sanitizeDeskSingleLine(r.Method, 16)
+		if r.URL != nil {
+			path = sanitizeDeskSingleLine(r.URL.Path, 256)
+		}
+		pluginID = sanitizeDeskSingleLine(r.PathValue("id"), 128)
+	}
+	safeErr := sanitizePluginLogErr(err)
+	attrs := []any{"status", status}
+	if method != "" {
+		attrs = append(attrs, "method", method)
+	}
+	if path != "" {
+		attrs = append(attrs, "path", path)
+	}
+	if pluginID != "" {
+		attrs = append(attrs, "plugin_id", pluginID)
+	}
+	var rpcErr *pluginapi.RPCError
+	if errors.As(err, &rpcErr) && rpcErr != nil {
+		attrs = append(attrs, "rpc_code", rpcErr.Code)
+	}
+	attrs = append(attrs, "err", safeErr)
+	if status >= http.StatusInternalServerError {
+		slog.Error("plugindesk http error", attrs...)
+		return
+	}
+	slog.Warn("plugindesk http client error", attrs...)
 }

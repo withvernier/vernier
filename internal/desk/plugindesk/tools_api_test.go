@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -48,6 +51,12 @@ func testToolsAPISpecs() []pluginapi.PluginToolSpec {
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{"title": map[string]any{"type": "string"}}},
 			ReadOnly:    false,
 		},
+		{
+			Name:        "github.fail_rpc",
+			Description: "Simulate RPC error modes",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{"mode": map[string]any{"type": "string"}}},
+			ReadOnly:    true,
+		},
 	}
 }
 
@@ -88,6 +97,19 @@ func TestToolsAPIHelperProcess(t *testing.T) {
 					"bound_approval_digest": p.BoundApprovalDigest,
 				},
 			}, nil
+		case "github.fail_rpc":
+			mode, _ := p.Arguments["mode"].(string)
+			tok := "ghp_" + strings.Repeat("Z9y8X7w6V5", 4)
+			switch mode {
+			case "auth":
+				return nil, pluginapi.NewRPCError(pluginapi.ErrCodeCapabilityDenied, "NTLM handshake rejected token="+tok)
+			case "unavailable":
+				return nil, pluginapi.NewRPCError(pluginapi.ErrCodeUnavailable, "OWA upstream HTTP 503")
+			case "internal":
+				return nil, pluginapi.NewRPCError(pluginapi.ErrCodeInternal, "внутренняя ошибка плагина "+tok)
+			default:
+				return nil, pluginapi.NewRPCError(pluginapi.ErrCodeInvalidParams, "invalid filter argument")
+			}
 		default:
 			return nil, pluginapi.NewRPCError(pluginapi.ErrCodeInvalidParams, "unknown tool")
 		}
@@ -220,7 +242,7 @@ func TestToolsAPIEndToEndOperatorAndAgent(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("decode tools list: %v", err)
 		}
-		if len(resp.Tools) != 2 || resp.ToolSchemaSHA256 == "" {
+		if len(resp.Tools) != 3 || resp.ToolSchemaSHA256 == "" {
 			t.Fatalf("GET %s unexpected tools=%d sha=%q", path, len(resp.Tools), resp.ToolSchemaSHA256)
 		}
 		if resp.Integrity != plugins.IntegrityUntrustedExternal || resp.PromptSurface != plugins.PromptSurfaceDynamicTailOnly {
@@ -388,5 +410,115 @@ func assertAgentWriteApprovalEnforcement(t *testing.T, rt *Runtime, mux *http.Se
 	}
 	if writeOut.Structured["caller_role"] != plugins.CallerRoleAgent {
 		t.Fatalf("agent route allowed caller_role spoof: %+v", writeOut.Structured)
+	}
+}
+
+func capturePluginSlog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return &buf
+}
+
+func decodeProblemDetail(t *testing.T, rec *httptest.ResponseRecorder) string {
+	t.Helper()
+	var prob struct {
+		Detail string `json:"detail"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &prob); err != nil {
+		t.Fatalf("decode problem+json (%d): %v body=%q", rec.Code, err, rec.Body.String())
+	}
+	return prob.Detail
+}
+
+type toolsBridgeErrCase struct {
+	name      string
+	usePlugin bool
+	err       error
+	wantCode  int
+	wantLevel string
+	wantSub   string
+}
+
+func assertToolsBridgeErrCase(t *testing.T, tc toolsBridgeErrCase, secretPAT string) {
+	t.Helper()
+	logBuf := capturePluginSlog(t)
+	req := httptest.NewRequest(http.MethodPost, "/api/agent/plugins/vernier.mail/tools/call", nil)
+	req.SetPathValue("id", "vernier.mail")
+	rec := httptest.NewRecorder()
+	if tc.usePlugin {
+		writePluginErr(rec, req, tc.err)
+	} else {
+		writeToolsBridgeErr(rec, req, tc.err)
+	}
+	if rec.Code != tc.wantCode {
+		t.Fatalf("status = %d, want %d (body=%s)", rec.Code, tc.wantCode, rec.Body.String())
+	}
+	detail := decodeProblemDetail(t, rec)
+	if !strings.Contains(detail, tc.wantSub) {
+		t.Fatalf("detail = %q, want substring %q", detail, tc.wantSub)
+	}
+	if strings.Contains(detail, secretPAT) || strings.Contains(rec.Body.String(), secretPAT) {
+		t.Fatalf("HTTP response leaked secret: %q", rec.Body.String())
+	}
+	logged := logBuf.String()
+	if !strings.Contains(logged, tc.wantLevel) || !strings.Contains(logged, "vernier.mail") {
+		t.Fatalf("expected log with %s and plugin_id, got %q", tc.wantLevel, logged)
+	}
+	if strings.Contains(logged, secretPAT) {
+		t.Fatalf("slog output leaked secret: %q", logged)
+	}
+}
+
+func TestToolsBridgeErrMappingAndSanitizedLogging(t *testing.T) {
+	secretPAT := "ghp_" + strings.Repeat("K4m5N6p7Q8", 4)
+	cases := []toolsBridgeErrCase{
+		{name: "rpc_invalid_params_400", err: fmt.Errorf("call tool: %w", pluginapi.NewRPCError(pluginapi.ErrCodeInvalidParams, "bad mailbox folder")), wantCode: http.StatusBadRequest, wantLevel: "level=WARN", wantSub: "bad mailbox folder"},
+		{name: "rpc_method_not_found_404", err: pluginapi.NewRPCError(pluginapi.ErrCodeMethodNotFound, "tools/call not supported"), wantCode: http.StatusNotFound, wantLevel: "level=WARN", wantSub: "tools/call not supported"},
+		{name: "rpc_capability_denied_403_redacts_secret", err: pluginapi.NewRPCError(pluginapi.ErrCodeCapabilityDenied, "OWA NTLM denied token="+secretPAT), wantCode: http.StatusForbidden, wantLevel: "level=WARN", wantSub: "OWA NTLM denied"},
+		{name: "rpc_payload_too_large_413", err: pluginapi.NewRPCError(pluginapi.ErrCodePayloadTooLarge, "attachment exceeds limit"), wantCode: http.StatusRequestEntityTooLarge, wantLevel: "level=WARN", wantSub: "attachment exceeds limit"},
+		{name: "rpc_not_initialized_503", err: pluginapi.NewRPCError(pluginapi.ErrCodeNotInitialized, "mail client not initialized"), wantCode: http.StatusServiceUnavailable, wantLevel: "level=ERROR", wantSub: "mail client not initialized"},
+		{name: "rpc_unavailable_503", err: pluginapi.NewRPCError(pluginapi.ErrCodeUnavailable, "Exchange OWA HTTP 503"), wantCode: http.StatusServiceUnavailable, wantLevel: "level=ERROR", wantSub: "Exchange OWA HTTP 503"},
+		{name: "rpc_internal_502_redacts_secret", err: pluginapi.NewRPCError(pluginapi.ErrCodeInternal, "plugin crash with "+secretPAT), wantCode: http.StatusBadGateway, wantLevel: "level=ERROR", wantSub: "plugin crash"},
+		{name: "rpc_timeout_504", err: pluginapi.NewRPCError(pluginapi.ErrCodeTimeout, "upstream OWA timeout"), wantCode: http.StatusGatewayTimeout, wantLevel: "level=ERROR", wantSub: "upstream OWA timeout"},
+		{name: "context_deadline_exceeded_504", err: fmt.Errorf("worker wait: %w", context.DeadlineExceeded), wantCode: http.StatusGatewayTimeout, wantLevel: "level=ERROR", wantSub: deskkit.GatewayTimeoutAPIErrorMessage},
+		{name: "transport_closed_502", err: fmt.Errorf("read frame: %w", plugins.ErrTransportClosed), wantCode: http.StatusBadGateway, wantLevel: "level=ERROR", wantSub: "transport closed"},
+		{name: "write_plugin_err_fallback_500_logs_sanitized", usePlugin: true, err: errors.New("unexpected runtime failure secret=" + secretPAT), wantCode: http.StatusInternalServerError, wantLevel: "level=ERROR", wantSub: deskkit.InternalAPIErrorMessage},
+		{name: "write_plugin_err_deadline_504", usePlugin: true, err: fmt.Errorf("probe health: %w", context.DeadlineExceeded), wantCode: http.StatusGatewayTimeout, wantLevel: "level=ERROR", wantSub: deskkit.GatewayTimeoutAPIErrorMessage},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) { assertToolsBridgeErrCase(t, tc, secretPAT) })
+	}
+}
+
+func TestToolsAPIEndToEndRPCErrorsAndLogs(t *testing.T) {
+	t.Cleanup(func() { goleak.VerifyNone(t) })
+	_, mux, pluginID := setupToolsAPITestRuntime(t)
+	logBuf := capturePluginSlog(t)
+
+	for _, tc := range []struct {
+		mode     string
+		wantCode int
+	}{
+		{mode: "invalid", wantCode: http.StatusBadRequest},
+		{mode: "auth", wantCode: http.StatusForbidden},
+		{mode: "unavailable", wantCode: http.StatusServiceUnavailable},
+		{mode: "internal", wantCode: http.StatusBadGateway},
+	} {
+		rec := doToolsJSONReq(t, mux, http.MethodPost, "/api/agent/plugins/"+pluginID+"/tools/call", map[string]any{
+			"name":      "github.fail_rpc",
+			"arguments": map[string]any{"mode": tc.mode},
+		}, &deskkit.Principal{Role: deskkit.RoleAgent, ID: "agent:1"})
+		if rec.Code != tc.wantCode {
+			t.Fatalf("mode=%s status=%d, want %d: %s", tc.mode, rec.Code, tc.wantCode, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), "ghp_") {
+			t.Fatalf("mode=%s leaked ghp_ token in HTTP body: %s", tc.mode, rec.Body.String())
+		}
+	}
+	if strings.Contains(logBuf.String(), "ghp_") || !strings.Contains(logBuf.String(), "rpc_code=") {
+		t.Fatalf("unexpected log output (missing rpc_code or leaked token): %q", logBuf.String())
 	}
 }
