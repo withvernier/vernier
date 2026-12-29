@@ -8,7 +8,7 @@ MACOS_DIR="$ROOT_DIR/macos"
 APP_DST="${VERNIER_APP_DST:-/Applications/Vernier.app}"
 BUNDLE_LLAMA="${BUNDLE_LLAMA:-1}"
 BUNDLE_PLUGINS="${BUNDLE_PLUGINS:-1}"
-OFFICIAL_PLUGINS_RAW="${OFFICIAL_PLUGINS:-office research jira telegram trace-import hindsight github confluence secret-scan}"
+OFFICIAL_PLUGINS_RAW="${OFFICIAL_PLUGINS:-office research jira telegram trace-import hindsight github confluence secret-scan mail}"
 read -r -a OFFICIAL_PLUGINS_LIST <<< "$OFFICIAL_PLUGINS_RAW"
 SIGN_IDENTITY="${DEVELOPER_ID:--}"
 SKIP_BUILD=0
