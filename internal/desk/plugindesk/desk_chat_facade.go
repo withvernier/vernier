@@ -106,6 +106,7 @@ type (
 		StopTaskRun(ctx context.Context, taskKey string) (string, error)
 		CloseTask(ctx context.Context, taskKey, reason string) (string, error)
 		DecideReview(ctx context.Context, reviewID, rev int64, action, reason string) (string, error)
+		DecideProposal(ctx context.Context, letterID, rev int64, action string) (string, error)
 		ListPending(ctx context.Context) ([]ChatPendingItem, error)
 		ListPendingCards(ctx context.Context) ([]ChatActionCard, error)
 		DecideActionCard(ctx context.Context, cardID int64, decision string) (string, error)
@@ -198,7 +199,6 @@ func (UnimplementedDeskChatFacade) ChatStateStore(string, string) (ChatBridgeSta
 }
 
 // --- Semantic button builders (pluginapi.ChatButton, <=64B action_data) ---
-
 func chatBtn(label, data string, style pluginapi.ChatButtonStyle) pluginapi.ChatButton {
 	return pluginapi.ChatButton{Label: label, ActionData: data, Style: style}
 }

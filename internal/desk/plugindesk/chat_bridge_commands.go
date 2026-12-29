@@ -269,7 +269,7 @@ func (b *ChatBridge) handleCommand(ctx context.Context, cmd pluginapi.IngressCom
 	case chatCmdDecideCard:
 		return chatCaptureReply(ctx, pluginapi.ChatFormatPlain, "", func() (string, error) { return b.handleDecideCardCommand(ctx, cmd) })
 	case chatCmdDecideProposal:
-		return chatCaptureReply(ctx, pluginapi.ChatFormatPlain, "", func() (string, error) { return b.handleDecideProposalCommand(ctx, cmd) })
+		return chatCaptureReply(ctx, pluginapi.ChatFormatPlain, "", func() (string, error) { return b.handleDecideProposal(ctx, cmd) })
 	case chatCmdAnswerQuestion:
 		return chatCaptureReply(ctx, pluginapi.ChatFormatPlain, "", func() (string, error) { return b.handleAnswerQuestionCallback(ctx, cmd) })
 	default:
@@ -532,7 +532,7 @@ func chatDecisionKeysForInbound(ev pluginapi.ChatInboundEvent, cmd pluginapi.Ing
 	if qid, _, ok := chatParseQuestionAction(ev.ActionData); cmd.Kind == pluginapi.IngressKindCommand && cmd.Action == chatCmdAnswerQuestion && ok {
 		return chatActionPrefixQuestion + qid, chatActionPrefixQuestion + qid
 	}
-	if pk := chatProposalDecisionKey(ev, cmd); pk != "" {
+	if pk := proposalDecisionKey(ev, cmd); pk != "" {
 		return pk, pk
 	}
 	return "", ""
