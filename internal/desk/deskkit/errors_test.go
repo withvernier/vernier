@@ -3,6 +3,7 @@ package deskkit
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"testing"
 
@@ -405,5 +406,100 @@ func TestPublicMessageAndFailClosedInternal(t *testing.T) {
 	}
 	if msg, ok := errx.PublicMessage(override500); ok || msg != "" {
 		t.Fatalf("errx.PublicMessage(Status:500 override) leaked (%q, %v)", msg, ok)
+	}
+}
+
+func TestParamsWithParamsAndErrxInteroperability(t *testing.T) {
+	t.Parallel()
+
+	var nilDesk *Error
+	if nilDesk.WithParams(map[string]string{"task": "VRN-1"}) != nil {
+		t.Fatal("nil *Error.WithParams must return nil")
+	}
+
+	cause := errors.New("pgx: no rows")
+	orig := NotFound("Задача не найдена", cause).WithCode("desk.error.not_found")
+	input := map[string]string{" task ": "VRN-1415", "": "skip", "   ": "skip"}
+	p1 := orig.WithParams(input)
+	input[" task "] = "mutated"
+
+	if orig.Params != nil {
+		t.Fatalf("WithParams mutated original error: %v", orig.Params)
+	}
+	wantOne := map[string]string{"task": "VRN-1415"}
+	if !maps.Equal(p1.Params, wantOne) {
+		t.Fatalf("WithParams = %v, want %v", p1.Params, wantOne)
+	}
+
+	p2 := p1.WithParams(map[string]string{"task": "VRN-2", "branch": "main"})
+	if !maps.Equal(p1.Params, wantOne) {
+		t.Fatalf("second WithParams mutated base error: %v", p1.Params)
+	}
+	wantTwo := map[string]string{"task": "VRN-2", "branch": "main"}
+	if !maps.Equal(p2.Params, wantTwo) {
+		t.Fatalf("merged Params = %v, want %v", p2.Params, wantTwo)
+	}
+
+	// WithCode must clone Params to avoid aliasing.
+	reCoded := p1.WithCode("desk.error.other")
+	reCoded.Params["task"] = "changed"
+	if p1.Params["task"] != "VRN-1415" {
+		t.Fatal("WithCode must isolate Params map from original")
+	}
+
+	// errx.ParamsOf works through *deskkit.Error and %w chains.
+	wrappedDesk := fmt.Errorf("load task: %w", p2)
+	gotParams := errx.ParamsOf(wrappedDesk)
+	if !maps.Equal(gotParams, wantTwo) {
+		t.Fatalf("errx.ParamsOf(wrappedDesk) = %v, want %v", gotParams, wantTwo)
+	}
+	gotParams["branch"] = "mutated"
+	if p2.Params["branch"] != "main" {
+		t.Fatal("errx.ParamsOf must return a defensive copy")
+	}
+
+	// Round-trip FromErrx <-> AsErrx preserves Params without aliasing.
+	xe := errx.Conflict("desk.error.stale_snapshot", "Снимок устарел", cause).WithParams(map[string]string{"rev": "42"})
+	de := FromErrx(xe)
+	if de == nil || !maps.Equal(de.Params, map[string]string{"rev": "42"}) {
+		t.Fatalf("FromErrx did not preserve Params: %+v", de)
+	}
+	de.Params["rev"] = "99"
+	if xe.Params["rev"] != "42" {
+		t.Fatal("FromErrx must clone Params from *errx.Error")
+	}
+	back := de.AsErrx()
+	if back == nil || !maps.Equal(back.Params, map[string]string{"rev": "99"}) {
+		t.Fatalf("AsErrx did not preserve Params: %+v", back)
+	}
+	back.Params["rev"] = "100"
+	if de.Params["rev"] != "99" {
+		t.Fatal("AsErrx must clone Params from *deskkit.Error")
+	}
+
+	// FromErrx on As-only wrapper preserves Params.
+	asOnly := asOnlyErrxWrapper{target: xe}
+	if fromAs := FromErrx(asOnly); fromAs == nil || !maps.Equal(fromAs.Params, map[string]string{"rev": "42"}) {
+		t.Fatalf("FromErrx(asOnly) did not preserve Params: %+v", fromAs)
+	}
+
+	// Non-internal deskkit wrapper without Params falls through to inner *errx.Error Params.
+	outerDesk := BadRequest("", xe)
+	if !maps.Equal(errx.ParamsOf(outerDesk), map[string]string{"rev": "42"}) {
+		t.Fatalf("errx.ParamsOf(outerDesk) = %v, want inner params", errx.ParamsOf(outerDesk))
+	}
+
+	// Internal deskkit error without own Params fails closed for errx.ParamsOf.
+	if got := errx.ParamsOf(Internal("secret sql", xe).WithCode("db_err")); got != nil {
+		t.Fatalf("errx.ParamsOf(deskkit.Internal without params) = %v, want nil", got)
+	}
+
+	// Internal deskkit error with explicit own Params keeps Public fail-closed while preserving Params.
+	internalWithParams := Internal("secret sql", cause).WithCode("db_err").WithParams(map[string]string{"op": "sync"})
+	if msg, ok := errx.PublicMessage(internalWithParams); ok || msg != "" {
+		t.Fatalf("errx.PublicMessage(internalWithParams) leaked (%q, %v)", msg, ok)
+	}
+	if !maps.Equal(errx.ParamsOf(internalWithParams), map[string]string{"op": "sync"}) {
+		t.Fatalf("errx.ParamsOf(internalWithParams) = %v", errx.ParamsOf(internalWithParams))
 	}
 }
