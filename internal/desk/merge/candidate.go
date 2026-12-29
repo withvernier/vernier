@@ -130,8 +130,7 @@ func EvaluateCandidate(ctx context.Context, c Candidate, r gitcheck.Repository, 
 		}
 		candScope := scope
 		if submitting && c.SHA != "" {
-			candBase := resolveDeltaBase(ctx, r, d.TargetSHA, p.sha, c.SHA, accepted)
-			candScope = commitDiffPaths(ctx, r, candBase, c.SHA, scope)
+			candScope = resolveDeltaPaths(ctx, r, d.TargetSHA, p.sha, c.SHA, accepted, scope)
 		}
 		peerScope := p.paths
 		if p.state == "accepted" {
@@ -153,8 +152,7 @@ func EvaluateCandidate(ctx context.Context, c Candidate, r gitcheck.Repository, 
 }
 
 func acceptedPeerScope(ctx context.Context, r gitcheck.Repository, targetSHA, candSHA string, p PendingPart, accepted map[string]bool) []string {
-	peerBase := resolveDeltaBase(ctx, r, targetSHA, candSHA, p.sha, accepted)
-	actual := commitDiffPaths(ctx, r, peerBase, p.sha, p.paths)
+	actual := resolveDeltaPaths(ctx, r, targetSHA, candSHA, p.sha, accepted, p.paths)
 	if len(p.paths) == 0 {
 		return actual
 	}
@@ -184,28 +182,143 @@ func AcceptedCommitPaths(ctx context.Context, r gitcheck.Repository, targetSHA, 
 	return commitDiffPaths(ctx, r, baseSHA, commitSHA, declared)
 }
 
-func resolveDeltaBase(ctx context.Context, r gitcheck.Repository, targetSHA, otherSHA, subjectSHA string, accepted map[string]bool) string {
+const maxStackDeltaCommits = 4096
+
+type deltaTarget struct {
+	baseSHA      string
+	excludeBases []string
+	useRange     bool
+}
+
+func resolveDeltaPaths(ctx context.Context, r gitcheck.Repository, targetSHA, otherSHA, subjectSHA string, accepted map[string]bool, declared []string) []string {
+	dt := resolveDeltaBase(ctx, r, targetSHA, otherSHA, subjectSHA, accepted)
+	if dt.baseSHA == "" {
+		return declared
+	}
+	if dt.useRange {
+		return stackRangeDiffPaths(ctx, r, targetSHA, dt.baseSHA, subjectSHA, dt.excludeBases, accepted, declared)
+	}
+	return commitDiffPaths(ctx, r, dt.baseSHA, subjectSHA, declared)
+}
+
+func resolveDeltaBase(ctx context.Context, r gitcheck.Repository, targetSHA, otherSHA, subjectSHA string, accepted map[string]bool) deltaTarget {
 	if !isGitObjectID(targetSHA) || !isGitObjectID(subjectSHA) || strings.TrimSpace(r.Path) == "" {
-		return ""
+		return deltaTarget{}
 	}
-	mbTarget := gitMergeBase(ctx, r.Path, targetSHA, subjectSHA)
-	if mbTarget == "" {
-		return ""
+	targetMBs := gitMergeBases(ctx, r.Path, targetSHA, subjectSHA)
+	if len(targetMBs) == 0 {
+		return deltaTarget{}
 	}
+	mbTarget := targetMBs[0]
+	multiTargetMB := len(targetMBs) > 1
 	if !isGitObjectID(otherSHA) || otherSHA == targetSHA {
-		return mbTarget
+		return deltaTarget{baseSHA: mbTarget, useRange: multiTargetMB}
 	}
-	mbOther := gitMergeBase(ctx, r.Path, otherSHA, subjectSHA)
-	if mbOther == "" || mbOther == mbTarget || mbOther == subjectSHA {
-		return mbTarget
+	mbs := gitMergeBases(ctx, r.Path, otherSHA, subjectSHA)
+	if len(mbs) == 0 {
+		return deltaTarget{baseSHA: mbTarget, useRange: multiTargetMB}
 	}
-	if mbOther != targetSHA && !accepted[mbOther] && !r.Contains(ctx, mbOther, targetSHA) {
-		return mbTarget
+	var verified, descendants []string
+	for _, mb := range mbs {
+		if mb == mbTarget || mb == subjectSHA {
+			continue
+		}
+		if !isVerifiedDeltaBase(ctx, r, targetSHA, mb, accepted) {
+			continue
+		}
+		if !multiTargetMB && r.Contains(ctx, mb, mbTarget) {
+			continue
+		}
+		verified = append(verified, mb)
+		if !multiTargetMB && r.Contains(ctx, mbTarget, mb) {
+			descendants = append(descendants, mb)
+		}
 	}
-	if r.Contains(ctx, mbTarget, mbOther) {
-		return mbOther
+	if len(verified) == 0 {
+		return deltaTarget{baseSHA: mbTarget, useRange: multiTargetMB}
 	}
-	return mbTarget
+	if !multiTargetMB && len(verified) == 1 && len(descendants) == 1 {
+		return deltaTarget{baseSHA: descendants[0]}
+	}
+	return deltaTarget{baseSHA: mbTarget, excludeBases: verified, useRange: true}
+}
+
+func isVerifiedDeltaBase(ctx context.Context, r gitcheck.Repository, targetSHA, baseSHA string, accepted map[string]bool) bool {
+	if ok, listed := accepted[baseSHA]; listed {
+		return ok
+	}
+	if baseSHA == targetSHA || r.Contains(ctx, baseSHA, targetSHA) {
+		return true
+	}
+	return r.VerifiedStack(ctx, baseSHA, targetSHA, accepted)
+}
+
+func stackRangeDiffPaths(ctx context.Context, r gitcheck.Repository, targetSHA, fallbackBase, subjectSHA string, excludeBases []string, accepted map[string]bool, declared []string) []string {
+	args := make([]string, 0, 7+len(excludeBases))
+	args = append(args, "rev-list", "--parents", "--topo-order", fmt.Sprintf("--max-count=%d", maxStackDeltaCommits+1), subjectSHA, "^"+targetSHA)
+	for _, base := range excludeBases {
+		args = append(args, "^"+base)
+	}
+	args = append(args, "--")
+	raw, err := RunReadOnlyGit(ctx, r.Path, args...)
+	if err != nil {
+		return commitDiffPaths(ctx, r, fallbackBase, subjectSHA, declared)
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return commitDiffPaths(ctx, r, fallbackBase, subjectSHA, declared)
+	}
+	lines := strings.Split(trimmed, "\n")
+	if len(lines) > maxStackDeltaCommits {
+		return commitDiffPaths(ctx, r, fallbackBase, subjectSHA, declared)
+	}
+	var allChanged []string
+	for _, line := range lines {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || !isGitObjectID(fields[0]) {
+			return commitDiffPaths(ctx, r, fallbackBase, subjectSHA, declared)
+		}
+		commitSHA := fields[0]
+		parents := fields[1:]
+		if len(parents) > 1 {
+			if r.VerifiedStack(ctx, commitSHA, targetSHA, accepted) {
+				continue
+			}
+			return commitDiffPaths(ctx, r, fallbackBase, subjectSHA, declared)
+		}
+		if !isGitObjectID(parents[0]) {
+			return commitDiffPaths(ctx, r, fallbackBase, subjectSHA, declared)
+		}
+		changed, ok := rawCommitDiffPaths(ctx, r, parents[0], commitSHA)
+		if !ok {
+			return commitDiffPaths(ctx, r, fallbackBase, subjectSHA, declared)
+		}
+		allChanged = append(allChanged, changed...)
+	}
+	if len(allChanged) == 0 {
+		return declared
+	}
+	norm, err := gitcheck.NormalizeScope(allChanged)
+	if err != nil || len(norm) == 0 {
+		return declared
+	}
+	return norm
+}
+
+func gitMergeBases(ctx context.Context, repoPath, a, b string) []string {
+	baseRaw, err := RunReadOnlyGit(ctx, repoPath, "merge-base", "--all", a, b)
+	if err != nil {
+		return nil
+	}
+	fields := strings.Fields(baseRaw)
+	out := make([]string, 0, len(fields))
+	for _, sha := range fields {
+		if !isGitObjectID(sha) {
+			return nil
+		}
+		out = append(out, sha)
+	}
+	return out
 }
 
 func gitMergeBase(ctx context.Context, repoPath, a, b string) string {
@@ -218,6 +331,30 @@ func gitMergeBase(ctx context.Context, repoPath, a, b string) string {
 		return ""
 	}
 	return baseSHA
+}
+
+func rawCommitDiffPaths(ctx context.Context, r gitcheck.Repository, baseSHA, commitSHA string) ([]string, bool) {
+	raw, err := RunReadOnlyGit(ctx, r.Path,
+		"diff", "--name-only", "-z", "--no-renames",
+		"--no-ext-diff", "--no-textconv", "--no-relative", "--ignore-submodules=none",
+		baseSHA, commitSHA, "--",
+	)
+	if err != nil {
+		return nil, false
+	}
+	var changed []string
+	for raw != "" {
+		name, tail, ok := strings.Cut(raw, "\x00")
+		if !ok {
+			return nil, false
+		}
+		raw = tail
+		if name == "" {
+			continue
+		}
+		changed = append(changed, name)
+	}
+	return changed, true
 }
 
 func commitDiffPaths(ctx context.Context, r gitcheck.Repository, baseSHA, commitSHA string, declared []string) []string {
@@ -236,27 +373,8 @@ func commitDiffPaths(ctx context.Context, r gitcheck.Repository, baseSHA, commit
 	}
 	acceptedDiffCache.mu.RUnlock()
 
-	raw, err := RunReadOnlyGit(ctx, r.Path,
-		"diff", "--name-only", "-z", "--no-renames",
-		"--no-ext-diff", "--no-textconv", "--no-relative", "--ignore-submodules=none",
-		baseSHA, commitSHA, "--",
-	)
-	if err != nil {
-		return declared
-	}
-	var changed []string
-	for raw != "" {
-		name, tail, ok := strings.Cut(raw, "\x00")
-		if !ok {
-			return declared
-		}
-		raw = tail
-		if name == "" {
-			continue
-		}
-		changed = append(changed, name)
-	}
-	if len(changed) == 0 {
+	changed, ok := rawCommitDiffPaths(ctx, r, baseSHA, commitSHA)
+	if !ok || len(changed) == 0 {
 		return declared
 	}
 	norm, err := gitcheck.NormalizeScope(changed)

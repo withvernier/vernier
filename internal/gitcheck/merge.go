@@ -66,6 +66,11 @@ func (r Repository) CheckCandidate(ctx context.Context, branch, tip string, acce
 	return r.merge().CheckCandidate(ctx, branch, tip, accepted, submitting)
 }
 
+// VerifiedStack checks whether id is a deterministic, content-free Vernier stack v1 join of accepted or target tips.
+func (r Repository) VerifiedStack(ctx context.Context, id, target string, accepted map[string]bool) bool {
+	return r.merge().VerifiedStack(ctx, id, target, accepted)
+}
+
 // StillCurrent reports whether a previously computed divergence snapshot is still current.
 func (r Repository) StillCurrent(ctx context.Context, d Divergence) bool {
 	return r.merge().StillCurrent(ctx, d)

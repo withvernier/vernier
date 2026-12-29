@@ -358,3 +358,103 @@ func TestStackBaseIntegrationDeltaStartAndSubmitAgainstStackedSiblings(t *testin
 		t.Fatalf("expected R2 touching pkg/a.go to be blocked by review R3, got: %v", err)
 	}
 }
+
+func TestStackBaseIntegrationSubmitOnVerifiedStackWithNewerMain(t *testing.T) {
+	repo, runGit, commitFile := initSuiteGitRepo(t)
+	commitFile("pkg/a.go", "package pkg\nconst A = 0\n")
+	commitFile("pkg/b.go", "package pkg\nconst B = 0\n")
+	commitFile("pkg/c.go", "package pkg\nconst C = 0\n")
+	m0 := commitFile("pkg/d.go", "package pkg\nconst D = 0\n")
+
+	// R1 (A) accepted from old M0; main moves forward to M1 touching pkg/c.go.
+	runGit("switch", "-c", "feat/r1", m0)
+	shaA := commitFile("pkg/a.go", "package pkg\nconst A = 1\n")
+
+	runGit("switch", "main")
+	m1 := commitFile("pkg/c.go", "package pkg\nconst C = 1\n")
+
+	// Parallel accepted R2 (B) stacked on A (not in stack), edits pkg/a.go and pkg/b.go.
+	shaB := commitFilesOnBranch(t, repo.Path, runGit, "feat/r2", shaA, "R2 touches a and b", map[string]string{
+		"pkg/a.go": "package pkg\nconst A = 2\n",
+		"pkg/b.go": "package pkg\nconst B = 1\n",
+	})
+
+	// Verified stack joining A (primary) + newer main M1 (extra), matching ensureFreshStackBaseAgainstTarget.
+	stackSHA := createVerifiedStackCommit(t, repo, runGit, shaA, m1)
+	runGit("switch", "-c", "feat/r3", stackSHA)
+	shaC := commitFile("pkg/c.go", "package pkg\nconst C = 2\n")
+
+	// Control 1: real overlap on pkg/b.go on top of verified stack.
+	shaCTouchB := commitFilesOnBranch(t, repo.Path, runGit, "feat/r3-touch-b", stackSHA, "R3 touches c and b", map[string]string{
+		"pkg/c.go": "package pkg\nconst C = 3\n",
+		"pkg/b.go": "package pkg\nconst B = 9\n",
+	})
+
+	// Control 2: unshared accepted branch D included in stack, while parallel B2 on A touches pkg/d.go.
+	runGit("switch", "-c", "feat/r4", m0)
+	shaD := commitFile("pkg/d.go", "package pkg\nconst D = 1\n")
+	stackWithD := createVerifiedStackCommit(t, repo, runGit, shaA, m1, shaD)
+	runGit("switch", "-c", "feat/r3-with-d", stackWithD)
+	shaCWithD := commitFile("pkg/c.go", "package pkg\nconst C = 4\n")
+	runGit("switch", "-c", "feat/r2-touch-d", shaA)
+	shaBTouchD := commitFile("pkg/d.go", "package pkg\nconst D = 2\n")
+
+	// Control 3: unverified manual merge joining A and M1 (not Vernier stack v1).
+	manualMerge := createManualMergeCommit(t, runGit, "feat/r3-manual-base", shaA, m1, "manual merge A and M1")
+	runGit("switch", "-c", "feat/r3-manual", manualMerge)
+	shaCManual := commitFile("pkg/c.go", "package pkg\nconst C = 5\n")
+	runGit("switch", "main")
+
+	pending := []PendingPart{
+		{task: "t1", number: 1, part: "R1", state: "accepted", sha: shaA, paths: []string{"pkg/a.go"}},
+		{task: "t1", number: 1, part: "R2", state: "accepted", sha: shaB, paths: []string{"pkg/"}},
+	}
+
+	// Main scenario: submit R3 on verified stack (A + newer main M1) passes against parallel accepted B on A.
+	if _, err := EvaluateCandidate(t.Context(), Candidate{
+		Action: "submit", Task: "t1", Part: "R3", Branch: "feat/r3", SHA: shaC,
+	}, repo, []string{"pkg/c.go"}, pending, true); err != nil {
+		t.Fatalf("submit R3 on verified stack failed unexpectedly: %v", err)
+	}
+
+	// Control 1: real overlap on pkg/b.go must still fail.
+	if _, err := EvaluateCandidate(t.Context(), Candidate{
+		Action: "submit", Task: "t1", Part: "R3", Branch: "feat/r3-touch-b", SHA: shaCTouchB,
+	}, repo, []string{"pkg/c.go"}, pending, true); err == nil || !strings.Contains(err.Error(), "pkg/b.go") {
+		t.Fatalf("expected overlap on pkg/b.go, got: %v", err)
+	}
+
+	// Control 2: unshared branch D in stack must block submit against peer touching pkg/d.go.
+	pendingWithD := []PendingPart{
+		{task: "t1", number: 1, part: "R1", state: "accepted", sha: shaA, paths: []string{"pkg/a.go"}},
+		{task: "t1", number: 1, part: "R4", state: "accepted", sha: shaD, paths: []string{"pkg/d.go"}},
+		{task: "t1", number: 1, part: "R2", state: "accepted", sha: shaBTouchD, paths: []string{"pkg/d.go"}},
+	}
+	if _, err := EvaluateCandidate(t.Context(), Candidate{
+		Action: "submit", Task: "t1", Part: "R3", Branch: "feat/r3-with-d", SHA: shaCWithD,
+	}, repo, []string{"pkg/c.go"}, pendingWithD, true); err == nil || !strings.Contains(err.Error(), "pkg/d.go") {
+		t.Fatalf("expected overlap on unshared branch pkg/d.go, got: %v", err)
+	}
+
+	// Control 3: unverified merge commit in stack history must fail closed.
+	pendingManual := append([]PendingPart{
+		{task: "t9", number: 9, part: "R1", state: "accepted", sha: manualMerge, paths: []string{"pkg/c.go"}},
+	}, pending...)
+	if _, err := EvaluateCandidate(t.Context(), Candidate{
+		Action: "submit", Task: "t1", Part: "R3", Branch: "feat/r3-manual", SHA: shaCManual,
+	}, repo, []string{"pkg/c.go"}, pendingManual, true); err == nil || !strings.Contains(err.Error(), "pkg/a.go") {
+		t.Fatalf("expected fail-closed overlap on pkg/a.go for unverified merge, got: %v", err)
+	}
+
+	// Control 4: after A is merged into main (A becomes ancestor of targetSHA, no longer in accepted), R3 still submits cleanly.
+	runGit("switch", "main")
+	runGit("merge", "--no-ff", "-m", "merge A into main", shaA)
+	pendingAfterMergeA := []PendingPart{
+		{task: "t1", number: 1, part: "R2", state: "accepted", sha: shaB, paths: []string{"pkg/"}},
+	}
+	if _, err := EvaluateCandidate(t.Context(), Candidate{
+		Action: "submit", Task: "t1", Part: "R3", Branch: "feat/r3", SHA: shaC,
+	}, repo, []string{"pkg/c.go"}, pendingAfterMergeA, true); err != nil {
+		t.Fatalf("submit R3 after A merged into main failed unexpectedly: %v", err)
+	}
+}
