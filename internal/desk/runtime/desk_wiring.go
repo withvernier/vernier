@@ -265,11 +265,10 @@ func ResolveActionabilityViewer(ctx context.Context, q *dbgen.Queries) (string, 
 	return id, nil
 }
 
-// TelegramOperatorContext attaches the interactive chat operator principal to ctx.
-func TelegramOperatorContext(ctx context.Context) context.Context {
+// ChatOperatorContext attaches the interactive chat operator principal to ctx.
+func ChatOperatorContext(ctx context.Context) context.Context {
 	return deskkit.WithPrincipal(cmp.Or(ctx, context.Background()), deskkit.Principal{Role: deskkit.RoleOperator, ID: "operator:telegram"})
 }
-func ChatOperatorContext(ctx context.Context) context.Context { return TelegramOperatorContext(ctx) }
 
 type (
 	ChatPendingItem struct {
@@ -302,16 +301,10 @@ type (
 		ReturnDecisionAction  string
 	}
 	// ChatDeskBridge implements core Desk operations for interactive chat surfaces via injected callbacks.
-	ChatDeskBridge      struct{ deps ChatDeskDeps }
-	TelegramPendingItem = ChatPendingItem
-	TelegramActionCard  = ChatActionCard
-	TelegramWaveState   = ChatWaveState
-	TelegramDeskDeps    = ChatDeskDeps
-	TelegramDeskBridge  = ChatDeskBridge
+	ChatDeskBridge struct{ deps ChatDeskDeps }
 )
 
-func NewChatDeskBridge(deps ChatDeskDeps) *ChatDeskBridge     { return &ChatDeskBridge{deps: deps} }
-func NewTelegramDeskBridge(deps ChatDeskDeps) *ChatDeskBridge { return NewChatDeskBridge(deps) }
+func NewChatDeskBridge(deps ChatDeskDeps) *ChatDeskBridge { return &ChatDeskBridge{deps: deps} }
 
 func (b *ChatDeskBridge) queries() (*dbgen.Queries, error) {
 	if b == nil || b.deps.Queries == nil {
@@ -319,8 +312,7 @@ func (b *ChatDeskBridge) queries() (*dbgen.Queries, error) {
 	}
 	return b.deps.Queries()
 }
-func (b *ChatDeskBridge) ChatStateQueries() (*dbgen.Queries, error)     { return b.queries() }
-func (b *ChatDeskBridge) TelegramStateQueries() (*dbgen.Queries, error) { return b.queries() }
+func (b *ChatDeskBridge) ChatStateQueries() (*dbgen.Queries, error) { return b.queries() }
 
 func (b *ChatDeskBridge) SendCoordinatorPrompt(ctx context.Context, text string) (string, error) {
 	if _, err := b.queries(); err != nil || strings.TrimSpace(text) == "" {
@@ -553,10 +545,10 @@ func (b *ChatDeskBridge) DecideProposal(ctx context.Context, letterID, rev int64
 	}
 	opCtx := ChatOperatorContext(ctx)
 	if err = b.deps.ApplyDecision(opCtx, letterID, rev, act, ""); err != nil {
-		if isAlreadyResolvedTelegramErr(err) {
+		if isAlreadyResolvedChatErr(err) {
 			return doneMsg, nil
 		}
-		if !isTelegramStaleErr(err) {
+		if !isChatStaleErr(err) {
 			return "", err
 		}
 		if row, lErr := q.NotifyGetLetterStatusPrivate(ctx, letterID); lErr == nil && row.Status != "pending" {
@@ -564,9 +556,9 @@ func (b *ChatDeskBridge) DecideProposal(ctx context.Context, letterID, rev int64
 		}
 		freshRev, rErr := q.GetDeskRev(ctx)
 		if rErr != nil || freshRev <= rev {
-			return "", errors.New(telegramReviewStaleErrMsg)
+			return "", errors.New(chatReviewStaleErrMsg)
 		}
-		if err = b.deps.ApplyDecision(opCtx, letterID, freshRev, act, ""); err != nil && !isAlreadyResolvedTelegramErr(err) {
+		if err = b.deps.ApplyDecision(opCtx, letterID, freshRev, act, ""); err != nil && !isAlreadyResolvedChatErr(err) {
 			return "", err
 		} else if err != nil {
 			return doneMsg, nil
