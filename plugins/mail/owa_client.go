@@ -194,6 +194,7 @@ func (c *OWAClient) doRaw(ctx context.Context, method, pathAndQuery string, body
 		StatusCode: resp.StatusCode,
 		Body:       raw,
 		Location:   resp.Header.Get("Location"),
+		OWAError:   resp.Header.Get("X-OWA-Error"),
 	}, nil
 }
 
@@ -264,7 +265,7 @@ func (c *OWAClient) serviceCallAttempt(ctx context.Context, action string, body 
 		},
 		"Body": body,
 	}
-	reqBytes, err := json.Marshal(payload)
+	reqBytes, err := marshalOWAJSON(payload)
 	if err != nil {
 		return nil, fmt.Errorf("marshal owa request: %w", err)
 	}
@@ -289,11 +290,7 @@ func (c *OWAClient) serviceCallAttempt(ctx context.Context, action string, body 
 			}
 			return c.serviceCallAttempt(ctx, action, body, false)
 		}
-		kind := ErrorKindUpstream
-		if code == http.StatusUnauthorized || code == http.StatusForbidden {
-			kind = ErrorKindAuth
-		}
-		return nil, &APIError{Kind: kind, StatusCode: code, Message: fmt.Sprintf("OWA action %s вернул HTTP %d", action, code)}
+		return nil, formatOWAServiceHTTPError(action, code, res.OWAError, c.cfg.Password, canary)
 	}
 
 	var env struct {

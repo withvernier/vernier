@@ -27,6 +27,7 @@ type owaRawResponse struct {
 	StatusCode int
 	Body       []byte
 	Location   string
+	OWAError   string
 }
 
 type owaRedirectKind string
