@@ -311,7 +311,8 @@ func (r *InboundRouter) routeMessage(ctx context.Context, updateID int64, msg *M
 		}
 	}
 	if msg.Chat.Type == "private" {
-		return &InboundEvent{Kind: KindCoordinatorChat, UpdateID: updateID, MessageID: msg.MessageID, ReplyToMessageID: replyToID, UserID: userID, ChatID: chatID, ChatType: msg.Chat.Type, Text: text}
+		chatText, taskKey := r.enrichPrivateReplyContext(msg.ReplyToMessage, text)
+		return &InboundEvent{Kind: KindCoordinatorChat, UpdateID: updateID, MessageID: msg.MessageID, ReplyToMessageID: replyToID, UserID: userID, ChatID: chatID, ChatType: msg.Chat.Type, TaskKey: taskKey, Text: chatText}
 	}
 	return nil
 }

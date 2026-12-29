@@ -255,6 +255,18 @@ func resolveInboundActionData(ev InboundEvent, raw string) string {
 		return CallbackPrefix + ev.ReviewID + ":" + strconv.FormatInt(ev.Rev, 10) + ":" + ev.Action
 	case ev.Command == "decide_card" && ev.ReviewID != "" && ev.Action != "":
 		return CardCallbackPrefix + ev.ReviewID + ":" + ev.Action
+	case ev.Command == "decide_proposal" && ev.LetterID != "" && ev.Rev > 0 && ev.Action != "":
+		return ProposalCallbackPrefix + ev.LetterID + ":" + strconv.FormatInt(ev.Rev, 10) + ":" + ev.Action
+	case ev.Command == DeveloperCallbackCommandName && strings.HasPrefix(strings.TrimSpace(ev.Action), DeveloperCallbackPrefix):
+		return strings.TrimSpace(ev.Action)
+	case ev.Command == DeveloperCallbackCommandName && ev.Action != "":
+		if target, ok := strings.CutPrefix(strings.TrimSpace(ev.Text), ev.Action+" "); ok && strings.TrimSpace(target) != "" {
+			return DeveloperCallbackPrefix + ev.Action + ":" + strings.TrimSpace(target)
+		}
+		if key := strings.TrimSpace(ev.TaskKey); key != "" {
+			return DeveloperCallbackPrefix + ev.Action + ":" + key
+		}
+		return DeveloperCallbackPrefix + ev.Action
 	case ev.Command == WaveCallbackCommandName && ev.Action != "" && ev.Text != "":
 		return WaveCallbackPrefix + ev.Action + ":" + ev.Text
 	case ev.Command == WaveCallbackCommandName && ev.Action != "":
@@ -344,7 +356,7 @@ func rawJSONHasKey(raw json.RawMessage, key string) bool {
 }
 
 func hasKnownTelegramCallbackPrefix(data string) bool {
-	for _, p := range []string{CallbackPrefix, CardCallbackPrefix, QuestionCallbackPrefix, WaveCallbackPrefix, MergeCallbackPrefix, ReloadCallbackPrefix} {
+	for _, p := range []string{CallbackPrefix, CardCallbackPrefix, ProposalCallbackPrefix, QuestionCallbackPrefix, WaveCallbackPrefix, MergeCallbackPrefix, ReloadCallbackPrefix, DeveloperCallbackPrefix} {
 		if strings.HasPrefix(data, p) {
 			return true
 		}
