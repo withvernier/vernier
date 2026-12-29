@@ -10,6 +10,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
 )
@@ -200,6 +201,7 @@ func TestOpenAPIIncludesMergeBatchAndDecideBatchRoutes(t *testing.T) {
 		"/api/rag/sync/docs",
 		"/api/rag/ingest/packages",
 		"/api/rag/ingest/folder",
+		"/api/rag/ingest/plugin",
 		"/api/agent/research/search",
 		"/api/agent/research/paper/{id}",
 		"/api/git/file",
@@ -415,5 +417,71 @@ func TestLongRunningWriteRouteMiddlewarePassesThrough(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if !called || rec.Code != http.StatusOK {
 		t.Fatalf("middleware failed: called=%v code=%d", called, rec.Code)
+	}
+}
+
+func TestHTTPRoutesRAGPluginIngest(t *testing.T) {
+	t.Parallel()
+
+	rawSpec, err := OpenAPISpecJSON()
+	if err != nil {
+		t.Fatalf("OpenAPISpecJSON: %v", err)
+	}
+	var spec struct {
+		Paths map[string]map[string]struct {
+			OperationID string `json:"operationId"`
+		} `json:"paths"`
+		Components struct {
+			Schemas map[string]json.RawMessage `json:"schemas"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal(rawSpec, &spec); err != nil {
+		t.Fatalf("unmarshal OpenAPI spec: %v", err)
+	}
+	const route = "/api/rag/ingest/plugin"
+	postOp, ok := spec.Paths[route]["post"]
+	if !ok || postOp.OperationID != "ingest-rag-plugin" {
+		t.Fatalf("OpenAPI missing POST %s (ingest-rag-plugin): got %+v", route, spec.Paths[route])
+	}
+	for _, schema := range []string{"RAGPluginIngestRequest", "RAGPluginIngestResponse"} {
+		if _, ok := spec.Components.Schemas[schema]; !ok {
+			t.Errorf("OpenAPI missing component schema %q", schema)
+		}
+	}
+
+	reg := newDeskRouteRegistry()
+	for _, role := range []PrincipalRole{RoleOperator, RoleAgent, RoleConnector, RoleUnknown} {
+		allowed, matched := reg.Authorize(role, http.MethodPost, route)
+		want := role == RoleOperator
+		if !matched || allowed != want {
+			t.Errorf("local POST %s role=%s: matched=%v allowed=%v, want matched=true allowed=%v",
+				route, role, matched, allowed, want)
+		}
+	}
+	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		if reg.CanAccess(RoleOperator, method, route) {
+			t.Errorf("unregistered %s %s must be denied for operator", method, route)
+		}
+	}
+
+	remoteCases := []struct {
+		name      string
+		principal deskkit.Principal
+		want      bool
+	}{
+		{"admin", deskkit.Principal{Role: RoleOperator, ActorID: "usr:admin", ProjectRole: deskkit.ProjectRoleAdmin}, true},
+		{"maintainer", deskkit.Principal{Role: RoleOperator, ActorID: "usr:maint", ProjectRole: deskkit.ProjectRoleMaintainer}, false},
+		{"member", deskkit.Principal{Role: RoleOperator, ActorID: "usr:member", ProjectRole: deskkit.ProjectRoleMember}, false},
+		{"viewer", deskkit.Principal{Role: RoleOperator, ActorID: "usr:viewer", ProjectRole: deskkit.ProjectRoleViewer}, false},
+		{"operator-no-role", deskkit.Principal{Role: RoleOperator, ActorID: "usr:none"}, false},
+		{"agent", deskkit.Principal{Role: RoleAgent, ID: "agent:tok"}, false},
+		{"connector", deskkit.Principal{Role: RoleConnector, ID: "conn:tok"}, false},
+	}
+	for _, tc := range remoteCases {
+		allowed, matched := reg.AuthorizePrincipal(tc.principal, http.MethodPost, route, true)
+		if !matched || allowed != tc.want {
+			t.Errorf("remote POST %s principal=%s: matched=%v allowed=%v, want matched=true allowed=%v",
+				route, tc.name, matched, allowed, tc.want)
+		}
 	}
 }

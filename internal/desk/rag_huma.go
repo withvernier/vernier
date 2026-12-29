@@ -86,6 +86,7 @@ type (
 	ragReadOutput         struct{ Body knowledge.RAGReadResponse }
 	ragPullModelOutput    struct{ Body knowledge.RAGPullModelResponse }
 	ragIngestOutput       struct{ Body knowledge.RAGIngestResponse }
+	ragPluginIngestOutput struct{ Body knowledge.RAGPluginIngestResponse }
 	gitFilePreviewOutput  struct{ Body knowledge.GitFilePreview }
 )
 
@@ -256,6 +257,17 @@ func registerRAGIngestAPI(api huma.API, a *App) {
 		return callRAGIngest(ctx, a, http.MethodPost, "/api/rag/ingest/folder", nil, in.RawBody, (*knowledge.RAGIngestHandler).IngestFolder)
 	})
 	setOptionalJSONSchema[knowledge.RAGFolderIngestRequest](api, folderBody, "RAGFolderIngestRequest")
+
+	pluginBody := &huma.RequestBody{}
+	pluginErrs := append(errs, http.StatusGatewayTimeout)
+	huma.Register(api, huma.Operation{
+		OperationID: "ingest-rag-plugin", Method: http.MethodPost, Path: "/api/rag/ingest/plugin",
+		Summary: "Ingest and index items from a source.provide plugin into a managed RAG source", MaxBodyBytes: knowledge.RAGPluginIngestMaxBody, SkipValidateBody: true,
+		RequestBody: pluginBody, Errors: pluginErrs,
+	}, func(ctx context.Context, in *ragRawBodyInput) (*ragPluginIngestOutput, error) {
+		return callRAGPluginIngest(ctx, a, in.RawBody)
+	})
+	setOptionalJSONSchema[knowledge.RAGPluginIngestRequest](api, pluginBody, "RAGPluginIngestRequest")
 }
 
 func registerResearchAPI(api huma.API, a *App) {
@@ -352,15 +364,20 @@ func callRAGHandler[T any](ctx context.Context, a *App, method, path, rawQuery s
 	return out, nil
 }
 
+func ragIngestHandler(a *App) *knowledge.RAGIngestHandler {
+	return &knowledge.RAGIngestHandler{
+		RAGHandler:    ragHandler(a),
+		DataDir:       a.authRoot,
+		ActiveRepo:    branchesFor(a).ActiveRepo,
+		PluginSources: newAppPluginSourceProvider(a),
+	}
+}
+
 func callRAGIngest(ctx context.Context, a *App, method, path string, pathVals map[string]string, body []byte, fn func(*knowledge.RAGIngestHandler, http.ResponseWriter, *http.Request)) (*ragIngestOutput, error) {
 	if a == nil || a.db == nil {
 		return nil, huma.Error503ServiceUnavailable("База данных недоступна.")
 	}
-	h := &knowledge.RAGIngestHandler{
-		RAGHandler: ragHandler(a),
-		DataDir:    a.authRoot,
-		ActiveRepo: branchesFor(a).ActiveRepo,
-	}
+	h := ragIngestHandler(a)
 	res := knowledge.InvokeKnowledgeHTTP(ctx, method, path, "", pathVals, body, func(w http.ResponseWriter, r *http.Request) {
 		fn(h, w, r)
 	})
@@ -369,4 +386,17 @@ func callRAGIngest(ctx context.Context, a *App, method, path string, pathVals ma
 		return nil, huma.NewError(status, errMsg)
 	}
 	return &ragIngestOutput{Body: out}, nil
+}
+
+func callRAGPluginIngest(ctx context.Context, a *App, body []byte) (*ragPluginIngestOutput, error) {
+	if a == nil || a.db == nil {
+		return nil, huma.Error503ServiceUnavailable("База данных недоступна.")
+	}
+	h := ragIngestHandler(a)
+	res := knowledge.InvokeKnowledgeHTTP(ctx, http.MethodPost, "/api/rag/ingest/plugin", "", nil, body, h.IngestPlugin)
+	out, status, errMsg := knowledge.DecodeKnowledgeJSON[knowledge.RAGPluginIngestResponse](res)
+	if errMsg != "" {
+		return nil, huma.NewError(status, errMsg)
+	}
+	return &ragPluginIngestOutput{Body: out}, nil
 }

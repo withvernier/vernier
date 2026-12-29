@@ -154,6 +154,7 @@ var (
 		"POST /api/rag/ingest/docs/{key}/sync": aclOperatorAdmin,
 		"POST /api/rag/ingest/packages":        aclOperatorAdmin,
 		"POST /api/rag/ingest/folder":          aclOperatorAdmin,
+		"POST /api/rag/ingest/plugin":          aclOperatorAdmin,
 		"POST /api/rag/sync/docs":              aclOperatorAdmin,
 
 		// Pull request preview, publish, sync, and remote API.
