@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -76,6 +77,9 @@ type (
 	supervisorBreakerController interface {
 		IsBreakerOpen() bool
 		ResetBreaker()
+	}
+	supervisorDiskCleanupController interface {
+		RunDiskCleanup(ctx context.Context, req coordination.CoordinatorCleanupRequest) (coordination.CoordinatorCleanupResponse, error)
 	}
 	watchedTaskEventMeta struct {
 		kind        pluginapi.NotifyEventKind
@@ -469,4 +473,80 @@ func sanitizeChatDeliveryErr(ctx context.Context, err error) string {
 		return "[REDACTED: secret filtered]"
 	}
 	return clean
+}
+
+func writeChatReloadMarker(path string, m chatReloadMarker) error {
+	data, err := json.Marshal(m)
+	if err = cmp.Or(err, os.MkdirAll(filepath.Dir(path), 0o700)); err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o600)
+}
+
+func devCleanupMD(ctx context.Context, a *App, dryRun bool) (plugindesk.ChatSemanticMessage, error) {
+	if a == nil {
+		return plugindesk.ChatSemanticMessage{}, errors.New("desk недоступен")
+	}
+	eng := a.coordination().CoordinatorEngine()
+	if eng == nil {
+		return plugindesk.ChatSemanticMessage{}, errors.New("супервизор очистки диска недоступен")
+	}
+	sup, ok := eng.ResolveSupervisor().(supervisorDiskCleanupController)
+	if !ok || sup == nil {
+		eng.EnsureDefaultSupervisor()
+		sup, ok = eng.ResolveSupervisor().(supervisorDiskCleanupController)
+	}
+	if !ok || sup == nil {
+		return plugindesk.ChatSemanticMessage{}, errors.New("супервизор очистки диска недоступен")
+	}
+	resp, err := sup.RunDiskCleanup(ctx, coordination.CoordinatorCleanupRequest{DryRun: dryRun})
+	if err != nil {
+		return plugindesk.ChatSemanticMessage{}, err
+	}
+	return formatDeveloperCleanupMD(resp, dryRun), nil
+}
+
+func formatDeveloperCleanupMD(resp coordination.CoordinatorCleanupResponse, dryRun bool) plugindesk.ChatSemanticMessage {
+	var lines []string
+	if dryRun {
+		lines = append(lines, "**🧼 Превью очистки диска (dry-run)**")
+		lines = append(lines, fmt.Sprintf("• Свободно: **%d MiB** (порог: **%d MiB**) · Потенциал: **~%.1f MiB** · Защищено активных: **%d**",
+			resp.DiskFreeBeforeMB, resp.ThresholdMB, resp.FreedMB, resp.ActiveRunsProtected))
+	} else {
+		lines = append(lines, "🧼 **Очистка диска завершена**")
+		lines = append(lines, fmt.Sprintf("• Освобождено: **%.1f MiB** · Свободно: **%d → %d MiB** · Защищено активных: **%d**",
+			resp.FreedMB, resp.DiskFreeBeforeMB, resp.DiskFreeAfterMB, resp.ActiveRunsProtected))
+	}
+	if resp.IdleSlotsDrained > 0 || len(resp.OrphanWorktrees) > 0 {
+		lines = append(lines, fmt.Sprintf("• Idle-слоты: **%d** · Осиротевшие worktree: **%d**", resp.IdleSlotsDrained, len(resp.OrphanWorktrees)))
+	}
+	shown, hasWork := 0, resp.FreedBytes > 0 || resp.IdleSlotsDrained > 0 || len(resp.OrphanWorktrees) > 0
+	for _, it := range resp.Items {
+		if it.FreedBytes <= 0 && len(it.Targets) == 0 && strings.TrimSpace(it.Error) == "" {
+			continue
+		}
+		if it.FreedBytes > 0 || len(it.Targets) > 0 {
+			hasWork = true
+		}
+		if shown >= 8 {
+			continue
+		}
+		shown++
+		if errTxt := sanitizeChatLogField(it.Error, 80); errTxt != "" {
+			lines = append(lines, fmt.Sprintf("• `%s`: ошибка (%s)", sanitizeChatLogField(it.Name, 40), errTxt))
+		} else {
+			lines = append(lines, fmt.Sprintf("• `%s`: **%.1f MiB** (%d шт.)", sanitizeChatLogField(it.Name, 40), it.FreedMB, len(it.Targets)))
+		}
+	}
+	if len(resp.Errors) > 0 {
+		lines = append(lines, fmt.Sprintf("• Ошибок: **%d**", len(resp.Errors)))
+	}
+	if dryRun && !hasWork {
+		lines = append(lines, "• Кандидатов на очистку не найдено.")
+		return chatMD(strings.Join(lines, "\n"))
+	}
+	if dryRun {
+		return chatMD(strings.Join(lines, "\n"), plugindesk.BuildChatDeveloperCleanupConfirmButtons()...)
+	}
+	return chatMD(strings.Join(lines, "\n"))
 }

@@ -478,3 +478,48 @@ func (b *lockedLogBuffer) String() string {
 	defer b.mu.Unlock()
 	return b.buf.String()
 }
+
+func TestChatSurfaceFacadeDeveloperCleanupDryRunAndConfirm(t *testing.T) {
+	requireDeskPostgres(t)
+	a := openSharedProjectApp(t, filepath.Join(t.TempDir(), "data"), "", "main")
+	ctx := t.Context()
+
+	facade := newAppChatSurfaceFacade(a)
+	dryMsg, err := facade.RunDeveloperCommand(ctx, "cleanup", "", pluginapi.NotifyRedactionSummary)
+	if err != nil {
+		t.Fatalf("RunDeveloperCommand(cleanup): %v", err)
+	}
+	if err := dryMsg.Validate(); err != nil {
+		t.Fatalf("cleanup dry-run message invalid: %v", err)
+	}
+	if !strings.Contains(dryMsg.Text, "Превью очистки диска (dry-run)") {
+		t.Fatalf("unexpected cleanup dry-run text:\n%s", dryMsg.Text)
+	}
+
+	confirmMsg, err := facade.RunDeveloperCommand(ctx, "cleanup:confirm", "", pluginapi.NotifyRedactionSummary)
+	if err != nil {
+		t.Fatalf("RunDeveloperCommand(cleanup:confirm): %v", err)
+	}
+	if err := confirmMsg.Validate(); err != nil {
+		t.Fatalf("cleanup:confirm message invalid: %v", err)
+	}
+	if !strings.Contains(confirmMsg.Text, "Очистка диска завершена") {
+		t.Fatalf("unexpected cleanup:confirm text:\n%s", confirmMsg.Text)
+	}
+
+	// Format helper attaches inline Confirm/Cancel buttons when dry-run finds candidates.
+	withCandidates := formatDeveloperCleanupMD(coordination.CoordinatorCleanupResponse{
+		DryRun:              true,
+		ThresholdMB:         5120,
+		DiskFreeBeforeMB:    3200,
+		ActiveRunsProtected: 1,
+		IdleSlotsDrained:    2,
+		FreedBytes:          512 << 20,
+		FreedMB:             512.0,
+	}, true)
+	if len(withCandidates.Buttons) != 1 || len(withCandidates.Buttons[0]) != 2 ||
+		withCandidates.Buttons[0][0].ActionData != "dev:cleanup:confirm" ||
+		withCandidates.Buttons[0][1].ActionData != "dev:cleanup:cancel" {
+		t.Fatalf("unexpected cleanup confirm buttons: %+v", withCandidates.Buttons)
+	}
+}

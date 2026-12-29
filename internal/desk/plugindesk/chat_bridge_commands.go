@@ -422,14 +422,14 @@ func (b *ChatBridge) routeDeveloperEvent(ctx context.Context, cmd pluginapi.Ingr
 		enabled := b.DeveloperMode()
 		b.editOrReplyMarkdown(ctx, ev, isCallback && action != "", FormatChatDeveloperPanelMarkdown(enabled, remote), map[bool][][]pluginapi.ChatButton{true: BuildChatDeveloperPanelButtons(enabled)}[remote])
 		return nil
-	case "prune:cancel":
-		chatSetReply(ctx, ChatSemanticMessage{Text: "Очистка worktree отменена.", Format: pluginapi.ChatFormatPlain})
+	case "prune:cancel", "cleanup:cancel":
+		chatSetReply(ctx, ChatSemanticMessage{Text: map[bool]string{true: "Очистка диска отменена.", false: "Очистка worktree отменена."}[action == "cleanup:cancel"], Format: pluginapi.ChatFormatPlain})
 		return nil
-	case "breaker", "retry", "prune:confirm":
+	case "breaker", "retry", "prune:confirm", "cleanup:confirm":
 		if err := b.requireRemoteDecisionGate(pluginapi.ChatChannelScope(cmd.ChatType)); err != nil {
 			return err
 		}
-	case "fleet", "logs", "doctor", "git", "prune":
+	case "fleet", "logs", "doctor", "git", "prune", "cleanup":
 	default:
 		return errors.New("неизвестная подкоманда /developer")
 	}
@@ -574,11 +574,11 @@ func chatParseDeveloperSubcommand(ev pluginapi.ChatInboundEvent, cmd pluginapi.I
 	if rest, ok := strings.CutPrefix(strings.TrimSpace(ev.ActionData), chatActionPrefixDeveloper); ok {
 		l, r, hasR := strings.Cut(rest, ":")
 		rawAct, target = strings.ToLower(strings.TrimSpace(l)), strings.TrimSpace(r)
-		if hasR && rawAct == "prune" && (target == "confirm" || target == "cancel") {
-			rawAct, target = "prune:"+target, ""
+		if hasR && (rawAct == "prune" || rawAct == "cleanup") && (target == "confirm" || target == "cancel") {
+			rawAct, target = rawAct+":"+target, ""
 		}
 	} else if f := strings.Fields(strings.TrimSpace(cmp.Or(ev.Text, cmd.Text))); len(f) > 2 {
-		return "", "", errors.New("используйте: /developer [on|off|fleet|logs [id]|doctor|git|breaker|retry [id]|prune]")
+		return "", "", errors.New("используйте: /developer [on|off|fleet|logs [id]|doctor|git|breaker|retry [id]|prune|cleanup]")
 	} else if len(f) > 0 {
 		rawAct, target = strings.ToLower(f[0]), strings.TrimSpace(strings.Join(f[1:], ""))
 	}
