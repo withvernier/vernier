@@ -55,6 +55,7 @@ type RiskPolicy struct {
 	Project                ProjectConfig
 	Languages              LanguagesConfig
 	Erosion                openspec.ErosionPolicy
+	DiskCleanup            DiskCleanupConfig
 	Profile, PlanPreflight string
 	Thresholds             PolicyThresholds
 	Rules                  []PolicyRule
@@ -68,6 +69,7 @@ type rawPolicyFile struct {
 	Project       ProjectConfig           `yaml:"project"`
 	Languages     LanguagesConfig         `yaml:"languages"`
 	Erosion       openspec.ErosionPolicy  `yaml:"erosion"`
+	DiskCleanup   *rawDiskCleanupConfig   `yaml:"disk_cleanup"`
 	Worktree      eval.WorktreePolicy     `yaml:"worktree"`
 	Version       int                     `yaml:"version"`
 	Profile       string                  `yaml:"profile"`
@@ -98,11 +100,12 @@ type rawPolicyRuleConfig struct {
 // DefaultRiskPolicy returns the built-in standard policy with non-downgradable security floor.
 func DefaultRiskPolicy() RiskPolicy {
 	return RiskPolicy{
-		Project:    DefaultProjectConfig(),
-		Languages:  DefaultLanguagesConfig(),
-		Profile:    DefaultPolicyProfile,
-		Thresholds: StandardPolicyThresholds(),
-		Rules:      builtInFloorRules(),
+		Project:     DefaultProjectConfig(),
+		Languages:   DefaultLanguagesConfig(),
+		DiskCleanup: DefaultDiskCleanupConfig(),
+		Profile:     DefaultPolicyProfile,
+		Thresholds:  StandardPolicyThresholds(),
+		Rules:       builtInFloorRules(),
 	}
 }
 
@@ -153,13 +156,14 @@ func FailClosedPolicy(err error) RiskPolicy {
 		msg = err.Error()
 	}
 	return RiskPolicy{
-		Project:    DefaultProjectConfig(),
-		Languages:  DefaultLanguagesConfig(),
-		Profile:    FailClosedPolicyProfile,
-		Thresholds: StrictPolicyThresholds(),
-		Rules:      builtInFloorRules(),
-		Invalid:    true,
-		ParseError: msg,
+		Project:     DefaultProjectConfig(),
+		Languages:   DefaultLanguagesConfig(),
+		DiskCleanup: DefaultDiskCleanupConfig(),
+		Profile:     FailClosedPolicyProfile,
+		Thresholds:  StrictPolicyThresholds(),
+		Rules:       builtInFloorRules(),
+		Invalid:     true,
+		ParseError:  msg,
 	}
 }
 
@@ -410,9 +414,14 @@ func ParsePolicyYAML(raw []byte) (RiskPolicy, error) {
 	if err != nil {
 		return RiskPolicy{}, err
 	}
+	diskCleanup, err := parseDiskCleanupConfig(cfg.DiskCleanup)
+	if err != nil {
+		return RiskPolicy{}, err
+	}
 	return RiskPolicy{
 		Project:          projectCfg,
 		Languages:        languages,
+		DiskCleanup:      diskCleanup,
 		Profile:          profileName,
 		Erosion:          cfg.Erosion,
 		PlanPreflight:    planPreflight,
