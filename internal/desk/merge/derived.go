@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -226,7 +226,7 @@ func RunDerivedWithTimeout(ctx context.Context, workDir, command string, timeout
 			trimmed = trimmed[:512]
 		}
 		if trimmed != "" {
-			log.Printf("derived regen command failed: %v: %s", err, trimmed)
+			slog.Warn(fmt.Sprintf("derived regen command failed: %v: %s", err, trimmed))
 		}
 		return errors.New("команда материализации derived_artifacts завершилась с ошибкой")
 	}

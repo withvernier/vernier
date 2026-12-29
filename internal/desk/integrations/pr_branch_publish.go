@@ -3,7 +3,8 @@ package integrations
 import (
 	"context"
 	"errors"
-	"log"
+	"fmt"
+	"log/slog"
 	"os"
 	"slices"
 	"strings"
@@ -350,7 +351,7 @@ func (a *PRService) resolveScopedTokenForRemoteRequest(ctx context.Context, reqR
 	}
 	tok, err := a.resolveActorScopedPRToken(ctx, string(remote.Provider), remote.Host)
 	if err != nil {
-		log.Printf("prpublish: failed to resolve scoped actor secret for %s/%s: %v", remote.Provider, remote.Host, err)
+		slog.Warn(fmt.Sprintf("prpublish: failed to resolve scoped actor secret for %s/%s: %v", remote.Provider, remote.Host, err))
 		return ""
 	}
 	return tok

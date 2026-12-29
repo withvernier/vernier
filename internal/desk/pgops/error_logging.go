@@ -3,7 +3,7 @@ package pgops
 import (
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"regexp"
 	"strings"
 )
@@ -32,7 +32,7 @@ func LogNonFatalErr(op string, err error, ignored ...error) {
 		op = "unknown"
 	}
 	msg := sanitizeNonFatalErrMsg(err)
-	log.Printf("desk: %s: %s", op, msg)
+	slog.Warn(fmt.Sprintf("desk: %s: %s", op, msg))
 }
 
 // LogNonFatalErrf formats the operation label only when err is non-nil and

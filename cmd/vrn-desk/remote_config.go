@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -400,11 +400,11 @@ func startWorktreeGCLoop(parent context.Context, app *desk.App, interval, olderT
 					return
 				}
 				if err != nil {
-					log.Printf("worktree GC warning: %v", err)
+					slog.Warn(fmt.Sprintf("worktree GC warning: %v", err))
 					continue
 				}
 				if len(report.PrunedWorktrees) > 0 || len(report.PrunedBranches) > 0 {
-					log.Printf("worktree GC pruned %d worktrees, %d branches", len(report.PrunedWorktrees), len(report.PrunedBranches))
+					slog.Info(fmt.Sprintf("worktree GC pruned %d worktrees, %d branches", len(report.PrunedWorktrees), len(report.PrunedBranches)))
 				}
 			}
 		}

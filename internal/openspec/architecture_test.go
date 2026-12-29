@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 const exampleC4 = `system: {id: project, name: Project}
@@ -239,7 +239,7 @@ class EngineTest {
 		"packages/ui/card.test.tsx": `import { test } from "vitest";
 test("renders card", () => {});
 `,
-		"macos/Sources/Shell.swift": `final class Shell { func boot() {} }`,
+		"macos/Sources/Shell.swift":    `final class Shell { func boot() {} }`,
 		"macos/Tests/ShellTests.swift": `final class ShellTests { func testBoot() {} }`,
 	} {
 		full := filepath.Join(dir, filepath.FromSlash(rel))

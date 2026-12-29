@@ -4,7 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
+	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"slices"
@@ -109,7 +110,7 @@ func (c *Engine) recoverOnStartup(ctx context.Context) {
 		return
 	}
 	if err := c.app.ReconcileReservedCommands(ctx); err != nil {
-		log.Printf("crash recovery: reconcile reserved commands warning: %v", err)
+		slog.Warn(fmt.Sprintf("crash recovery: reconcile reserved commands warning: %v", err))
 	}
 	if dsup, ok := c.ResolveSupervisor().(*DeskCoordinatorSupervisor); ok && dsup != nil {
 		dsup.SyncBreakerFromDB(ctx)
@@ -357,7 +358,7 @@ func (c *Engine) AutoResumeInterruptedDispatches(ctx context.Context) {
 		beforeRunning := runningCount
 		resumed, _, launchErr := c.launchAutoResume(rCtx, q, prev, part, settings, runnersCfg, lookPath, sup, eligibility.snap.Rev, &runningCount)
 		if launchErr != nil {
-			log.Printf("coordinator auto-resume error (%s %s dispatch=%d): %v", prev.TaskKey, prev.PartKey, prev.ID, launchErr)
+			slog.Warn(fmt.Sprintf("coordinator auto-resume error (%s %s dispatch=%d): %v", prev.TaskKey, prev.PartKey, prev.ID, launchErr))
 			continue
 		}
 		if resumed {
@@ -556,7 +557,7 @@ func (c *Engine) reconcileOrphanedChiefTurns(ctx context.Context) {
 		wakeCtx, wakeCancel := context.WithTimeout(ctx, coord.ChiefRecoveryBudget(c.ExecutionConfig()))
 		defer wakeCancel()
 		if _, wakeErr := c.app.ChiefEngine().Wake(wakeCtx, CoordinatorChiefWakeRequest{Instruction: chiefRecoveryWakeInstruction, ProfileID: wakeProfileID}); wakeErr != nil && !errors.Is(wakeErr, context.Canceled) {
-			log.Printf("coordinator chief recovery wake error: %v", wakeErr)
+			slog.Warn(fmt.Sprintf("coordinator chief recovery wake error: %v", wakeErr))
 		}
 	}()
 }

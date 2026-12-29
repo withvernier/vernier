@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -576,7 +576,7 @@ func pushTelegramActionCards(ctx context.Context, a *App, cards []coordination.C
 		if c.ID > 0 && c.Status == "pending" && !strings.EqualFold(strings.TrimSpace(c.Confidentiality), "private") {
 			if err := rt.TelegramBridge().NotifyActionCard(ctx, plugindesk.TelegramActionCard{ID: c.ID, Kind: c.Kind, RiskLevel: c.RiskLevel, TaskKey: c.TaskKey, Part: c.PartKey, Title: c.Title, Summary: c.Summary, Confidentiality: c.Confidentiality}, "live"); err != nil && !errors.Is(ctx.Err(), context.Canceled) {
 				safeErr, _ := plugins.SanitizeEgressText(err.Error())
-				log.Printf("desk: telegram notify action card failed (card=%d kind=%s task=%s part=%s): %s", c.ID, c.Kind, c.TaskKey, c.PartKey, safeErr)
+				slog.Warn(fmt.Sprintf("desk: telegram notify action card failed (card=%d kind=%s task=%s part=%s): %s", c.ID, c.Kind, c.TaskKey, c.PartKey, safeErr))
 			}
 		}
 	}

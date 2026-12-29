@@ -6,7 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"log"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -180,7 +181,7 @@ func (s *IdentityStore) ResolveSession(ctx context.Context, rawToken string) (de
 		return deskkit.Principal{}, false, err
 	}
 	if err := q.IdentityTouchUserSession(ctx, row.TokenHash); err != nil {
-		log.Printf("auth: failed to touch user session: %v", err)
+		slog.Warn(fmt.Sprintf("auth: failed to touch user session: %v", err))
 	}
 	role := s.resolveActorProjectRole(ctx, q, row.ActorID)
 	return deskkit.Principal{
@@ -463,7 +464,7 @@ func (s *IdentityStore) LogAudit(ctx context.Context, actorID, action, targetTyp
 
 func (s *IdentityStore) logAuditBestEffort(ctx context.Context, actorID, action, targetType, targetID, outcome string, detail map[string]any) {
 	if err := s.LogAudit(ctx, actorID, action, targetType, targetID, outcome, detail); err != nil {
-		log.Printf("auth: security audit log failed (action=%s target=%s): %v", action, targetType, err)
+		slog.Warn(fmt.Sprintf("auth: security audit log failed (action=%s target=%s): %v", action, targetType, err))
 	}
 }
 

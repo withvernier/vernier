@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -245,7 +245,7 @@ func resolveSignalPrincipal(a *App, r *http.Request) (deskkit.Principal, bool) {
 		return deskkit.Principal{}, false
 	}
 	if err := q.IdentityTouchAPIToken(ctx, row.ID); err != nil {
-		log.Printf("auth: failed to touch signal connector token: %v", err)
+		slog.Warn(fmt.Sprintf("auth: failed to touch signal connector token: %v", err))
 	}
 	return deskkit.Principal{Role: RoleConnector, ID: signalConnectionPrincipal + connection, ActorID: row.ActorID}, true
 }

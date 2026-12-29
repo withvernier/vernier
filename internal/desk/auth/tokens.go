@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
@@ -248,7 +248,7 @@ func (s *IdentityStore) ResolveAPIToken(ctx context.Context, rawToken, reqMethod
 		return deskkit.Principal{}, false, err
 	}
 	if err := q.IdentityTouchAPIToken(ctx, row.ID); err != nil {
-		log.Printf("auth: failed to touch api token: %v", err)
+		slog.Warn(fmt.Sprintf("auth: failed to touch api token: %v", err))
 	}
 
 	switch row.Role {
@@ -303,7 +303,7 @@ func (s *IdentityStore) resolvePATForSessionExchange(ctx context.Context, rawTok
 		return resolvedSessionPAT{}, false, nil
 	}
 	if err := q.IdentityTouchAPIToken(ctx, row.ID); err != nil {
-		log.Printf("auth: failed to touch api token: %v", err)
+		slog.Warn(fmt.Sprintf("auth: failed to touch api token: %v", err))
 	}
 	return resolvedSessionPAT{
 		Principal: deskkit.Principal{

@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -242,7 +242,7 @@ func (m *ChatBridgeManager) startPluginBridge(ctx context.Context, desc ChatPlug
 	if store, sErr := facade.ChatStateStore(m.projectID, id); sErr == nil {
 		cfg.StateStore = store
 	} else {
-		log.Printf("chat bridge manager (%s): state store unavailable: %v", id, chatSanitizeErrLog(sErr))
+		slog.Warn(fmt.Sprintf("chat bridge manager (%s): state store unavailable: %v", id, chatSanitizeErrLog(sErr)))
 	}
 	client, cleanup, err := m.makeClient(factory, desc, cfg)
 	bridge, bErr := (*ChatBridge)(nil), error(nil)

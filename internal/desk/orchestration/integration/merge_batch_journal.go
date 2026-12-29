@@ -3,7 +3,8 @@ package integration
 import (
 	"context"
 	"errors"
-	"log"
+	"fmt"
+	"log/slog"
 	"math"
 	"strings"
 	"time"
@@ -298,7 +299,7 @@ func recordReviewedBatchMergeWith(
 	}, backoff.WithBackOff(policy.newBackOff()), backoff.WithMaxTries(uint(policy.maxAttempts)), backoff.WithMaxElapsedTime(0))
 
 	if len(pending) > 0 {
-		log.Printf("Не удалось записать harness_merge_log для пачки после %d попыток (осталось %d)", policy.maxAttempts, len(pending))
+		slog.Warn(fmt.Sprintf("Не удалось записать harness_merge_log для пачки после %d попыток (осталось %d)", policy.maxAttempts, len(pending)))
 	}
 	return recorded
 }
@@ -328,7 +329,7 @@ func attemptBatchMergeLogRound(
 			entryTimeout = remaining
 		}
 		if err := insertBatchMergeLogEntry(baseCtx, entry, insert, entryTimeout); err != nil {
-			log.Printf("Не удалось записать harness_merge_log для пачки (попытка %d/%d, sha=%s): %v", attemptNum, maxAttempts, entry.AppliedSha, err)
+			slog.Warn(fmt.Sprintf("Не удалось записать harness_merge_log для пачки (попытка %d/%d, sha=%s): %v", attemptNum, maxAttempts, entry.AppliedSha, err))
 			failed = append(failed, entry)
 			continue
 		}

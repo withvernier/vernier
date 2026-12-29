@@ -5,7 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"maps"
 	"slices"
 	"strconv"
@@ -290,8 +290,8 @@ func (rt *Runtime) NotifyDeskEvent(payload DeskNotifyPayload) {
 	select {
 	case deskNotifySem <- struct{}{}:
 	default:
-		log.Printf("chat notify (%s %s): skipped (outbound queue busy)",
-			sanitizeDeskSingleLine(payload.Level, 16), sanitizeDeskSingleLine(payload.TaskKey, 64))
+		slog.Warn(fmt.Sprintf("chat notify (%s %s): skipped (outbound queue busy)",
+			sanitizeDeskSingleLine(payload.Level, 16), sanitizeDeskSingleLine(payload.TaskKey, 64)))
 		return
 	}
 	projectID := rt.projectID
@@ -301,8 +301,8 @@ func (rt *Runtime) NotifyDeskEvent(payload DeskNotifyPayload) {
 		defer cancel()
 		if err := deliverDeskNotifyTargets(ctx, mgr, tgBridge, projectID, payload); err != nil {
 			safeErr, _ := plugins.SanitizeEgressText(err.Error())
-			log.Printf("chat notify (%s %s): %s",
-				sanitizeDeskSingleLine(payload.Level, 16), sanitizeDeskSingleLine(payload.TaskKey, 64), safeErr)
+			slog.Warn(fmt.Sprintf("chat notify (%s %s): %s",
+				sanitizeDeskSingleLine(payload.Level, 16), sanitizeDeskSingleLine(payload.TaskKey, 64), safeErr))
 		}
 	}()
 }
@@ -336,7 +336,7 @@ func (rt *Runtime) NotifyWatchedTaskEvent(taskKey string, payload DeskNotifyPayl
 	select {
 	case deskNotifySem <- struct{}{}:
 	default:
-		log.Printf("chat watch notify (%s): skipped (outbound queue busy)", sanitizeDeskSingleLine(taskKey, 64))
+		slog.Warn(fmt.Sprintf("chat watch notify (%s): skipped (outbound queue busy)", sanitizeDeskSingleLine(taskKey, 64)))
 		return
 	}
 	projectID := rt.projectID
@@ -346,7 +346,7 @@ func (rt *Runtime) NotifyWatchedTaskEvent(taskKey string, payload DeskNotifyPayl
 		defer cancel()
 		if err := deliverWatchedTaskNotify(ctx, mgr, projectID, taskKey, payload); err != nil {
 			safeErr, _ := plugins.SanitizeEgressText(err.Error())
-			log.Printf("chat watch notify (%s): %s", sanitizeDeskSingleLine(taskKey, 64), safeErr)
+			slog.Warn(fmt.Sprintf("chat watch notify (%s): %s", sanitizeDeskSingleLine(taskKey, 64), safeErr))
 		}
 	}()
 }

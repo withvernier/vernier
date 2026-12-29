@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -260,7 +260,8 @@ func parseDeskServeFlags(home string, args []string, out, errOut io.Writer) (ser
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "config" {
 		if err := printRuntimeConfig(os.Stdout, os.Args[2:]); err != nil {
-			log.Fatal(err)
+			slog.Error(err.Error())
+			os.Exit(1)
 		}
 		return
 	}
@@ -275,7 +276,8 @@ func main() {
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		log.Fatal(err)
+		slog.Error(err.Error())
+		os.Exit(1)
 	}
 	opts, pluginCfg, pgMode, allowCustomExplicit, helpShown, err := parseDeskServeFlags(home, os.Args[1:], os.Stdout, os.Stderr)
 	if err != nil {
@@ -466,11 +468,11 @@ func serveOnListenerWithPlugins(ctx context.Context, opts serveOptions, resolved
 					return
 				}
 				if count > 0 {
-					log.Printf("Новых писем: %d", count)
+					slog.Info(fmt.Sprintf("Новых писем: %d", count))
 				}
 				if problem != nil {
 					if problem.Error() != last {
-						log.Print(problem)
+						slog.Warn(problem.Error())
 					}
 					last = problem.Error()
 				} else {
@@ -493,7 +495,7 @@ func serveOnListenerWithPlugins(ctx context.Context, opts serveOptions, resolved
 	if displayURL == "" {
 		displayURL = "http://" + expectedHost
 	}
-	log.Printf("Vernier [%s]  %s (listen %s)  |  %s", resolved.ServerConfig.NormalizedMode(), displayURL, l.Addr(), opts.Dir)
+	slog.Info(fmt.Sprintf("Vernier [%s]  %s (listen %s)  |  %s", resolved.ServerConfig.NormalizedMode(), displayURL, l.Addr(), opts.Dir))
 	select {
 	case err := <-done:
 		return err

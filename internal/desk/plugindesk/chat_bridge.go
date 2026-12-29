@@ -5,7 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"maps"
 	"slices"
 	"strconv"
@@ -385,7 +385,7 @@ func (b *ChatBridge) pollLoop(ctx context.Context, done chan struct{}) {
 		if n, err := b.PollOnce(ctx); ctx.Err() != nil {
 			return
 		} else if err != nil {
-			log.Printf("chat bridge (%s): poll failed: %v", b.pluginID, chatSanitizeErrLog(err))
+			slog.Warn(fmt.Sprintf("chat bridge (%s): poll failed: %v", b.pluginID, chatSanitizeErrLog(err)))
 			wait, backoff = backoff, min(backoff*2, b.maxBackoff)
 		} else if backoff = b.pollInterval; n > 0 {
 			continue
@@ -407,7 +407,7 @@ func (b *ChatBridge) ensureStateLoaded(ctx context.Context) {
 	defer cancel()
 	st, err := b.store.Load(loadCtx)
 	if err != nil {
-		log.Printf("chat bridge (%s): load state failed: %v", b.pluginID, chatSanitizeErrLog(err))
+		slog.Warn(fmt.Sprintf("chat bridge (%s): load state failed: %v", b.pluginID, chatSanitizeErrLog(err)))
 		return
 	}
 	b.mu.Lock()
@@ -455,7 +455,7 @@ func (b *ChatBridge) applyStateOp(ctx context.Context, op chatStateOp) {
 		err = b.store.MarkDecisionSeen(opCtx, op.decision, op.seenAtUnix)
 	}
 	if err != nil {
-		log.Printf("chat bridge (%s): state persist failed: %v", b.pluginID, chatSanitizeErrLog(err))
+		slog.Warn(fmt.Sprintf("chat bridge (%s): state persist failed: %v", b.pluginID, chatSanitizeErrLog(err)))
 	}
 }
 func (b *ChatBridge) updateCursor(ctx context.Context, next string) {
@@ -548,7 +548,7 @@ func (b *ChatBridge) ackActionResult(ctx context.Context, ev pluginapi.ChatInbou
 	_, _ = b.client.AckAction(ctx, b.pluginID, pluginapi.ChatAckActionParams{ActionEventID: strings.TrimSpace(ev.ActionEventID), MessageID: strings.TrimSpace(ev.MessageID), DecisionKey: checkKey, Accepted: accepted, AckText: chatSanitizeSingleLine(ackText, pluginapi.MaxChatAckTextRunes), AwaitingInputKind: awaitingKind, ReviewID: strings.TrimSpace(ev.ReviewID), Rev: ev.Rev})
 }
 func (b *ChatBridge) handleGateError(ctx context.Context, ev pluginapi.ChatInboundEvent, cmd pluginapi.IngressCommand, err error) {
-	log.Printf("chat bridge (%s): inbound %s (event=%s) failed: %v", b.pluginID, cmd.Kind, cmd.UpdateID, chatSanitizeErrLog(err))
+	slog.Warn(fmt.Sprintf("chat bridge (%s): inbound %s (event=%s) failed: %v", b.pluginID, cmd.Kind, cmd.UpdateID, chatSanitizeErrLog(err)))
 	if !errors.Is(err, plugins.ErrIngressUnauthorizedUser) && !errors.Is(err, plugins.ErrIngressUnauthorizedChannel) && !errors.Is(err, plugins.ErrIngressReplay) && !errors.Is(err, plugins.ErrIngressSecretBlocked) && !errors.Is(err, plugins.ErrIngressDecisionForbidden) && b.isAuthorizedOrigin(cmd) {
 		b.sendSemanticReply(ctx, ev, ChatSemanticMessage{Text: chatFormatErrorReply(err), Format: pluginapi.ChatFormatPlain})
 	}
@@ -571,7 +571,7 @@ func (b *ChatBridge) sendSemanticReply(ctx context.Context, ev pluginapi.ChatInb
 		}
 		res, err := b.client.Reply(ctx, b.pluginID, p)
 		if err != nil {
-			log.Printf("chat bridge (%s): reply failed: %v", b.pluginID, chatSanitizeErrLog(err))
+			slog.Warn(fmt.Sprintf("chat bridge (%s): reply failed: %v", b.pluginID, chatSanitizeErrLog(err)))
 			return
 		}
 		if e := (ChatCorrelationEntry{ChatID: ch, TaskKey: tk, QuestionID: qid, ReviewID: strings.TrimSpace(ev.ReviewID), Rev: max(ev.Rev, 0), AwaitingReturnReason: awaiting == chatAwaitingReturnReason, RecordedAtUnix: b.now().UTC().Unix()}); i == 0 && chatHasCorrelation(e) {

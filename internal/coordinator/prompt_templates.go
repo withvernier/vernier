@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -168,9 +168,9 @@ func RenderPromptTemplate(name string, data any) (string, error) {
 	}
 	if src, present, err := readUserPromptOverride(name); present {
 		if err != nil {
-			log.Printf("vernier: coordinator prompt override %s rejected (%v); falling back to embedded template", name, err)
+			slog.Warn(fmt.Sprintf("vernier: coordinator prompt override %s rejected (%v); falling back to embedded template", name, err))
 		} else if rendered, renderErr := renderPromptTemplateSource(name, src, data); renderErr != nil {
-			log.Printf("vernier: coordinator prompt override %s rejected (%v); falling back to embedded template", name, renderErr)
+			slog.Warn(fmt.Sprintf("vernier: coordinator prompt override %s rejected (%v); falling back to embedded template", name, renderErr))
 		} else {
 			return rendered, nil
 		}
@@ -193,7 +193,7 @@ func renderEmbeddedOrUserPromptWithError(name string, data any) (string, error) 
 func renderEmbeddedOrUserPrompt(name string, data any) string {
 	out, err := renderEmbeddedOrUserPromptWithError(name, data)
 	if err != nil {
-		log.Printf("vernier: %v", err)
+		slog.Warn(fmt.Sprintf("vernier: %v", err))
 		return ""
 	}
 	return out

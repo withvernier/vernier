@@ -4,7 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -127,7 +128,7 @@ func (a *Service) attachMergeFailureArtifact(
 		MediaType:        "text/plain",
 	})
 	if status != http.StatusOK || dto.ID <= 0 {
-		log.Printf("Не удалось сохранить review_artifact для сбоя A4 (%d): %s", status, errMsg)
+		slog.Warn(fmt.Sprintf("Не удалось сохранить review_artifact для сбоя A4 (%d): %s", status, errMsg))
 		return err
 	}
 	cloned := *mce

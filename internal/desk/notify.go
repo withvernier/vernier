@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"os/exec"
 	"runtime"
@@ -105,7 +105,7 @@ func NewOSNotifier() *OSNotifier {
 		goos:    runtime.GOOS,
 		timeout: defaultNotifyTimeout,
 		runner:  runOSNotify,
-		logf:    log.Printf,
+		logf:    func(format string, args ...any) { slog.Warn(fmt.Sprintf(format, args...)) },
 		seen:    map[string]struct{}{},
 	}
 }

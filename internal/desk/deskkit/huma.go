@@ -3,7 +3,8 @@ package deskkit
 import (
 	"context"
 	"errors"
-	"log"
+	"fmt"
+	"log/slog"
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -31,9 +32,9 @@ func ToHumaError(err error) error {
 		status := appErr.HTTPStatus()
 		if status >= http.StatusInternalServerError {
 			if appErr.Err != nil {
-				log.Printf("ошибка операции (%d): %s: %v", status, appErr.Detail, appErr.Err)
+				slog.Error(fmt.Sprintf("ошибка операции (%d): %s: %v", status, appErr.Detail, appErr.Err))
 			} else {
-				log.Printf("ошибка операции (%d): %s", status, appErr.Error())
+				slog.Error(fmt.Sprintf("ошибка операции (%d): %s", status, appErr.Error()))
 			}
 		}
 		detail := appErr.Detail
@@ -58,13 +59,13 @@ func ToHumaError(err error) error {
 	case errors.As(err, &p):
 		return huma.Error400BadRequest(p.Error())
 	case errors.As(err, &pgErr) && pgErr.Code == pgCodeQueryCanceled:
-		log.Printf("ошибка операции (%d): %T: %v", http.StatusServiceUnavailable, err, err)
+		slog.Error(fmt.Sprintf("ошибка операции (%d): %T: %v", http.StatusServiceUnavailable, err, err))
 		return huma.Error503ServiceUnavailable(DBTimeoutAPIErrorMessage)
 	case errors.Is(err, context.DeadlineExceeded):
-		log.Printf("ошибка операции (%d): %T: %v", http.StatusGatewayTimeout, err, err)
+		slog.Error(fmt.Sprintf("ошибка операции (%d): %T: %v", http.StatusGatewayTimeout, err, err))
 		return huma.Error504GatewayTimeout(GatewayTimeoutAPIErrorMessage)
 	default:
-		log.Printf("ошибка операции: %T: %v", err, err)
+		slog.Error(fmt.Sprintf("ошибка операции: %T: %v", err, err))
 		return huma.Error500InternalServerError(InternalAPIErrorMessage)
 	}
 }

@@ -2,8 +2,9 @@ package auth
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"mime"
 	"net/http"
 	"net/url"
@@ -388,7 +389,7 @@ func (a *Credentials) HandleAuthLogout(w http.ResponseWriter, r *http.Request) {
 	if store := a.IdentityStore(); store != nil {
 		if c, err := r.Cookie(UserSessionCookieName); err == nil && strings.TrimSpace(c.Value) != "" {
 			if err := store.RevokeSession(r.Context(), c.Value); err != nil {
-				log.Printf("auth: failed to revoke user session: %v", err)
+				slog.Warn(fmt.Sprintf("auth: failed to revoke user session: %v", err))
 			}
 		}
 		actorID := p.CommandActor()

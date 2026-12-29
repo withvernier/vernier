@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"maps"
 	"os"
 	"os/exec"
@@ -32,19 +32,19 @@ func (a *Service) WatchGit(ctx context.Context) {
 	seen := make(map[WatchedBranch]BranchPair)
 	for ctx.Err() == nil {
 		if err := a.ObserveGit(ctx); err != nil && ctx.Err() == nil {
-			log.Printf("Не удалось сохранить результат проверки Git: %T", err)
+			slog.Warn(fmt.Sprintf("Не удалось сохранить результат проверки Git: %T", err))
 		}
 		if err := a.ObserveOutOfBandCommits(ctx); err != nil && ctx.Err() == nil {
-			log.Printf("Проверка прямых коммитов в целевую ветку отложена: %T", err)
+			slog.Warn(fmt.Sprintf("Проверка прямых коммитов в целевую ветку отложена: %T", err))
 		}
 		if err := a.CheckBranches(ctx, seen); err != nil && ctx.Err() == nil {
-			log.Printf("Проверка конфликтов Git отложена: %T", err)
+			slog.Warn(fmt.Sprintf("Проверка конфликтов Git отложена: %T", err))
 		}
 		if err := a.RefreshKnowledge(ctx); err != nil && ctx.Err() == nil {
-			log.Printf("Проверка знаний после слияния отложена: %T", err)
+			slog.Warn(fmt.Sprintf("Проверка знаний после слияния отложена: %T", err))
 		}
 		if err := a.ObserveSearchIndex(ctx); err != nil && ctx.Err() == nil {
-			log.Printf("Проверка свежести поискового индекса отложена: %T", err)
+			slog.Warn(fmt.Sprintf("Проверка свежести поискового индекса отложена: %T", err))
 		}
 		a.TriggerHybridWarmup()
 		select {
@@ -137,7 +137,7 @@ func (a *Service) ObserveGit(ctx context.Context) error {
 			}
 			seen[repo.Path] = true
 			if err := runBestEffortRemoteGit(ctx, repo.Path, "fetch", "--prune", "--", remote); err != nil && ctx.Err() == nil {
-				log.Printf("Автообновление Git fetch --prune %s для %s пропущено: %v", remote, repo.Key, err)
+				slog.Warn(fmt.Sprintf("Автообновление Git fetch --prune %s для %s пропущено: %v", remote, repo.Key, err))
 			}
 		}
 	}
@@ -152,7 +152,7 @@ func (a *Service) ObserveGit(ctx context.Context) error {
 				errs = append(errs, err)
 				break
 			}
-			log.Printf("Наблюдение Git для %s (%s) завершилось ошибкой: %v", repo.Key, repo.Branch, err)
+			slog.Warn(fmt.Sprintf("Наблюдение Git для %s (%s) завершилось ошибкой: %v", repo.Key, repo.Branch, err))
 			errs = append(errs, err)
 		}
 	}
