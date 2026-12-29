@@ -36,12 +36,6 @@ const (
 var (
 	// ErrChatActionUnsupported reports that a DeskChatFacade implementation does not support an optional action.
 	ErrChatActionUnsupported = errors.New("chat bridge: action unsupported")
-
-	chatErrUnixPathRe = regexp.MustCompile(`/(?:Users|home|var|tmp|etc|private|opt|srv|root|proc|sys|Volumes)/[^\s"'` + "`" + `,:;)\]}]+`)
-	chatErrWinPathRe  = regexp.MustCompile(`[A-Za-z]:\\[^\s"'` + "`" + `,:;)\]}]+`)
-	chatErrGoFileRe   = regexp.MustCompile(`\b[A-Za-z0-9_./-]+\.go:\d+(?::\d+)?\b`)
-	chatErrSQLRe      = regexp.MustCompile(`(?i)(?:ERROR:\s*.*\(SQLSTATE\s+[0-9A-Z]+\)|SQLSTATE\s+[0-9A-Z]+|(?:pgx|pq|sql):\s+[^;\n]+|\b(?:SELECT|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM)\b.*)`)
-	chatErrInternalRe = regexp.MustCompile(`(?i)(?:runtime error:.*|goroutine\s+\d+.*|panic:.*|dial\s+(?:tcp|unix)\s+[^\s:]+(?::\d+)?)`)
 )
 
 type (
@@ -532,29 +526,6 @@ func chatSanitizeSingleLine(s string, maxRunes int) string {
 		return strings.TrimSpace(string([]rune(out)[:maxRunes-1])) + "…"
 	}
 	return out
-}
-func chatSanitizeErrLog(err error) string {
-	if err == nil {
-		return ""
-	}
-	if msg := cmp.Or(chatSanitizeSingleLine(err.Error(), chatMaxErrorRunes), "unknown error"); plugins.CheckOutboundCommentSafe(msg) == nil {
-		return msg
-	}
-	return "error redacted by secret filter"
-}
-func chatFormatErrorReply(err error) string {
-	msg := chatSanitizeErrLog(err)
-	if msg == "" || msg == "error redacted by secret filter" {
-		return "⚠️ Не удалось выполнить запрос."
-	}
-	msg = chatErrGoFileRe.ReplaceAllString(chatErrWinPathRe.ReplaceAllString(chatErrUnixPathRe.ReplaceAllString(msg, "<path>"), "<path>"), "<src>")
-	if chatErrSQLRe.MatchString(msg) {
-		return "⚠️ Ошибка: внутренняя ошибка базы данных"
-	}
-	if chatErrInternalRe.MatchString(msg) {
-		return "⚠️ Ошибка: внутренняя ошибка сервиса"
-	}
-	return "⚠️ Ошибка: " + chatSanitizeSingleLine(msg, chatMaxErrorRunes)
 }
 func chatChunkText(text string, limit int) []string {
 	if text = strings.TrimSpace(text); text == "" {
