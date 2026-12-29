@@ -17,15 +17,6 @@ import (
 // It is strictly separated from refs/vernier/runs/<run_id>.
 const LiveSnapshotRefPrefix = LiveRunRefPrefix
 
-var (
-	// ErrSnapshotInvalidRunID indicates a non-positive run identifier for a live snapshot ref.
-	ErrSnapshotInvalidRunID = errors.New("некорректный идентификатор запуска для live-снимка")
-	// ErrSnapshotInvalidPath indicates a path outside the worktree, a .git path, or a non-regular file.
-	ErrSnapshotInvalidPath = errors.New("недопустимый путь файла для снимка")
-	// ErrSnapshotSymlink indicates that the target path or one of its ancestors is a symbolic link.
-	ErrSnapshotSymlink = errors.New("символические ссылки запрещены для blob-снимка")
-)
-
 // SnapshotBackend isolates two-tier sub-commit snapshot operations (Level 1 O(1) blob hash,
 // Level 2 tree checkpoint + ref GC, and tree..tree diff) behind a narrow VCS-agnostic contract
 // so an optional jj backend can be plugged in later without adding external dependencies to core.
@@ -81,10 +72,13 @@ func (GitSnapshotBackend) HashFileBlob(ctx context.Context, root, relPath string
 	defer f.Close()
 
 	oid, err := runTreeGitWithInput(ctx, top, nil, f, "hash-object", "-w", "--stdin", "--path="+relPath)
-	if err != nil || !shaPattern.MatchString(oid) {
-		if err != nil && ctx.Err() != nil {
+	if err != nil {
+		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
+		return "", fmt.Errorf("не удалось вычислить blob OID файла в Git: %w", err)
+	}
+	if !shaPattern.MatchString(oid) {
 		return "", errors.New("не удалось вычислить blob OID файла в Git")
 	}
 	return oid, nil
@@ -193,10 +187,13 @@ func (GitSnapshotBackend) ResolveLiveSnapshotTree(ctx context.Context, repoRoot 
 		return "", err
 	}
 	treeSHA, err := runTreeGit(ctx, dir, nil, "rev-parse", "--verify", "--quiet", ref+"^{tree}")
-	if err != nil || !shaPattern.MatchString(treeSHA) {
-		if err != nil && ctx.Err() != nil {
+	if err != nil {
+		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
+		return "", fmt.Errorf("live-ссылка %s не найдена в репозитории: %w", ref, err)
+	}
+	if !shaPattern.MatchString(treeSHA) {
 		return "", fmt.Errorf("live-ссылка %s не найдена в репозитории", ref)
 	}
 	return treeSHA, nil
@@ -215,7 +212,7 @@ func (b GitSnapshotBackend) PruneLiveSnapshotRefs(ctx context.Context, repoRoot 
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, errors.New("не удалось прочитать список live-ссылок Git")
+		return nil, fmt.Errorf("не удалось прочитать список live-ссылок Git: %w", err)
 	}
 	if out == "" {
 		return []int64{}, nil
@@ -246,14 +243,17 @@ func (b GitSnapshotBackend) PruneLiveSnapshotRefs(ctx context.Context, repoRoot 
 func resolveWorktreeTop(ctx context.Context, root string) (string, error) {
 	root = strings.TrimSpace(root)
 	if root == "" {
-		return "", errors.New("не указан каталог рабочего дерева")
+		return "", ErrMissingWorktreePath
 	}
 	top, err := runTreeGit(ctx, root, nil, "rev-parse", "--show-toplevel")
-	if err != nil || top == "" {
-		if err != nil && ctx.Err() != nil {
+	if err != nil {
+		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		return "", errors.New("рабочий каталог не является Git-репозиторием")
+		return "", fmt.Errorf("%w: %w", ErrNotGitRepo, err)
+	}
+	if top == "" {
+		return "", ErrNotGitRepo
 	}
 	return filepath.Clean(top), nil
 }
@@ -261,14 +261,17 @@ func resolveWorktreeTop(ctx context.Context, root string) (string, error) {
 func resolveGitRepoDir(ctx context.Context, repoRoot string) (string, error) {
 	repoRoot = strings.TrimSpace(repoRoot)
 	if repoRoot == "" {
-		return "", errors.New("не указан каталог репозитория")
+		return "", ErrMissingWorktreePath
 	}
 	gitDir, err := runTreeGit(ctx, repoRoot, nil, "rev-parse", "--git-dir")
-	if err != nil || gitDir == "" {
-		if err != nil && ctx.Err() != nil {
+	if err != nil {
+		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		return "", errors.New("каталог не является Git-репозиторием")
+		return "", fmt.Errorf("%w: %w", ErrNotGitRepo, err)
+	}
+	if gitDir == "" {
+		return "", ErrNotGitRepo
 	}
 	return filepath.Clean(repoRoot), nil
 }
@@ -279,7 +282,7 @@ func openWorktreeRegularFile(top, relPath string) (*os.File, error) {
 	}
 	rootFS, err := os.OpenRoot(top)
 	if err != nil {
-		return nil, errors.New("не удалось открыть корень рабочего дерева")
+		return nil, fmt.Errorf("%w: %w", ErrWorktreeRootOpen, err)
 	}
 	defer rootFS.Close()
 
@@ -289,9 +292,9 @@ func openWorktreeRegularFile(top, relPath string) (*os.File, error) {
 		info, err := rootFS.Lstat(prefix)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
-				return nil, fmt.Errorf("файл не найден в рабочем дереве: %w", os.ErrNotExist)
+				return nil, fmt.Errorf("файл не найден в рабочем дереве: %w", err)
 			}
-			return nil, errors.New("не удалось проверить путь в рабочем дереве")
+			return nil, fmt.Errorf("не удалось проверить путь в рабочем дереве: %w", err)
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
 			return nil, fmt.Errorf("%w: %s", ErrSnapshotSymlink, prefix)
@@ -307,9 +310,9 @@ func openWorktreeRegularFile(top, relPath string) (*os.File, error) {
 	info, err := rootFS.Lstat(relPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("файл не найден в рабочем дереве: %w", os.ErrNotExist)
+			return nil, fmt.Errorf("файл не найден в рабочем дереве: %w", err)
 		}
-		return nil, errors.New("не удалось проверить файл в рабочем дереве")
+		return nil, fmt.Errorf("не удалось проверить файл в рабочем дереве: %w", err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
 		return nil, fmt.Errorf("%w: %s", ErrSnapshotSymlink, relPath)
@@ -321,15 +324,19 @@ func openWorktreeRegularFile(top, relPath string) (*os.File, error) {
 	f, err := rootFS.OpenFile(relPath, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		if errors.Is(err, syscall.ELOOP) {
-			return nil, fmt.Errorf("%w: %s", ErrSnapshotSymlink, relPath)
+			return nil, fmt.Errorf("%w: %s: %w", ErrSnapshotSymlink, relPath, err)
 		}
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("файл не найден в рабочем дереве: %w", os.ErrNotExist)
+			return nil, fmt.Errorf("файл не найден в рабочем дереве: %w", err)
 		}
-		return nil, errors.New("не удалось открыть файл в рабочем дереве")
+		return nil, fmt.Errorf("не удалось открыть файл в рабочем дереве: %w", err)
 	}
 	fInfo, err := f.Stat()
-	if err != nil || !fInfo.Mode().IsRegular() {
+	if err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("%w: %s: %w", ErrSnapshotInvalidPath, relPath, err)
+	}
+	if !fInfo.Mode().IsRegular() {
 		_ = f.Close()
 		return nil, fmt.Errorf("%w: %s не является обычным файлом", ErrSnapshotInvalidPath, relPath)
 	}
@@ -378,10 +385,13 @@ func pinLiveSnapshotRef(ctx context.Context, top, ref, treeSHA, baseSHA string) 
 		"GIT_COMMITTER_DATE=1970-01-01T00:00:00Z",
 	}
 	commitOID, err := runTreeGit(ctx, top, commitEnv, commitArgs...)
-	if err != nil || !shaPattern.MatchString(commitOID) {
-		if err != nil && ctx.Err() != nil {
+	if err != nil {
+		if ctx.Err() != nil {
 			return "", "", ctx.Err()
 		}
+		return "", "", fmt.Errorf("не удалось создать объект чекпоинта в Git: %w", err)
+	}
+	if !shaPattern.MatchString(commitOID) {
 		return "", "", errors.New("не удалось создать объект чекпоинта в Git")
 	}
 	if _, err := runTreeGit(ctx, top, nil, "update-ref", ref, commitOID); err != nil {
@@ -404,7 +414,7 @@ func collectCheckpointFileBlobs(ctx context.Context, top, baseTreeSHA, treeSHA s
 func listTreeFileBlobs(ctx context.Context, repo Repository, treeSHA string) (map[string]string, error) {
 	raw, err := repo.gitRaw(ctx, "ls-tree", "-rz", "--full-tree", treeSHA)
 	if err != nil {
-		return nil, errors.New("не удалось прочитать список blob OID дерева в Git")
+		return nil, fmt.Errorf("не удалось прочитать список blob OID дерева в Git: %w", err)
 	}
 	blobs := map[string]string{}
 	for entry := range strings.SplitSeq(string(raw), "\x00") {
