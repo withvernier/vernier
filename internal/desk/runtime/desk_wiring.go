@@ -396,7 +396,7 @@ func (b *ChatDeskBridge) ListPending(ctx context.Context) ([]ChatPendingItem, er
 	for _, qRow := range questions {
 		items = append(items, ChatPendingItem{GateLevel: "A1", Kind: "question", TaskKey: formatChatTaskKey(qRow.Number), Title: strings.TrimSpace(qRow.Title), Summary: strings.TrimSpace(qRow.Title), QuestionID: strconv.FormatInt(qRow.LetterID, 10), Rev: rev, Confidentiality: "public"})
 	}
-	return items, nil
+	return appendPendingPublicProposals(ctx, q, rev, items), nil
 }
 func (b *ChatDeskBridge) SetCoordinatorPaused(ctx context.Context, paused bool) (string, error) {
 	if _, err := b.queries(); err != nil || b.deps.SetCoordinatorPaused == nil {
