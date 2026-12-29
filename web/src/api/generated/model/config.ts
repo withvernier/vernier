@@ -8,6 +8,7 @@ import type { Auth } from './auth.ts';
 import type { Backup } from './backup.ts';
 import type { Coordinator } from './coordinator.ts';
 import type { Database } from './database.ts';
+import type { DiskCleanup } from './diskCleanup.ts';
 import type { Eval } from './eval.ts';
 import type { Git } from './git.ts';
 import type { Integrations } from './integrations.ts';
@@ -22,6 +23,7 @@ export interface Config {
   backup: Backup;
   coordinator?: Coordinator;
   database?: Database;
+  disk_cleanup: DiskCleanup;
   eval?: Eval;
   git?: Git;
   integrations: Integrations;
