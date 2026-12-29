@@ -98,9 +98,9 @@ components:
     code: [internal/openspec, internal/langast]
     capabilities: [spec-governance]
   - id: security
-    name: Проверка секретов, файлов и доверенных локальных настроек
+    name: Проверка секретов, файлов, структурированных ошибок и доверенных локальных настроек
     container: cli
-    code: [internal/security, internal/runtimeconfig, internal/vernieruri]
+    code: [internal/security, internal/runtimeconfig, internal/vernieruri, internal/errx]
     capabilities: [worktree-git, context-sources]
   - id: processenv
     name: Типизированный IPC-контракт окружения дочерних процессов (раннеры, хуки, плагины, git)
@@ -386,3 +386,5 @@ traces:
   - {component: plugins-host, file: internal/plugins/secrets.go, symbol: NewSecretBox, test: internal/plugins/runtime_test.go#TestSecretBoxAEADAndFD3DeliveryAndStderrScrubbing}
   - {component: processenv, file: internal/processenv/contract.go, symbol: SpecRegistry, test: internal/processenv/processenv_test.go#TestRegistryAndPredicates}
   - {component: processenv, file: internal/processenv/builders.go, symbol: BuildPluginEnv, test: internal/processenv/processenv_test.go#TestBuildAndParsePluginEnvZeroTrust}
+  - {component: security, file: internal/errx/errors.go, symbol: PublicMessage, test: internal/errx/errors_test.go#TestPublicMessage}
+  - {component: security, file: internal/errx/errors.go, symbol: WrapSentinel, test: internal/errx/errors_test.go#TestWrapSentinelAndErrorsIs}

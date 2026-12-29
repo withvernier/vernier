@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+
+	"vernier/internal/errx"
 )
 
 const (
@@ -63,6 +65,7 @@ type Error struct {
 	Status int
 	Detail string
 	Err    error
+	Code   string
 }
 
 // HTTPStatus returns the HTTP status code represented by this error.
@@ -94,6 +97,272 @@ func (e *Error) Unwrap() error {
 		return nil
 	}
 	return e.Err
+}
+
+// WithCode returns a shallow copy of e with Code set to the trimmed machine code.
+// It returns nil if e is nil.
+func (e *Error) WithCode(code string) *Error {
+	if e == nil {
+		return nil
+	}
+	cp := *e
+	cp.Code = strings.TrimSpace(code)
+	return &cp
+}
+
+func (e *Error) isInternal() bool {
+	if e == nil {
+		return false
+	}
+	if e.Status > 0 {
+		return e.Status == http.StatusInternalServerError
+	}
+	return e.Kind == KindInternal
+}
+
+func (e *Error) effectiveKind() ErrorKind {
+	if e == nil {
+		return KindInternal
+	}
+	if e.Status > 0 {
+		return kindFromHTTPStatus(e.Status)
+	}
+	return e.Kind
+}
+
+// AsErrx converts e into a structured *errx.Error.
+// For internal errors (KindInternal / HTTP 500), Public is omitted (fail-closed)
+// so internal diagnostics cannot leak across external boundaries.
+// Returns nil if e is nil.
+func (e *Error) AsErrx() *errx.Error {
+	if e == nil {
+		return nil
+	}
+	public := ""
+	if !e.isInternal() {
+		public = strings.TrimSpace(e.Detail)
+	}
+	return &errx.Error{
+		Kind:   toErrxKind(e.effectiveKind()),
+		Code:   strings.TrimSpace(e.Code),
+		Public: public,
+		Cause:  e.Err,
+	}
+}
+
+// As enables errors.As(err, &errxErr) interoperability with internal/errx
+// without changing Unwrap() or breaking errors.Is(err, cause).
+func (e *Error) As(target any) bool {
+	if e == nil {
+		return false
+	}
+	out, ok := target.(**errx.Error)
+	if !ok || out == nil {
+		return false
+	}
+	*out = e.AsErrx()
+	return true
+}
+
+// Is reports whether target matches e by pointer identity or by equal non-empty
+// trimmed Code across *deskkit.Error and *errx.Error values.
+func (e *Error) Is(target error) bool {
+	if e == nil || target == nil {
+		return false
+	}
+	eCode := strings.TrimSpace(e.Code)
+	switch t := target.(type) {
+	case *Error:
+		if t == nil {
+			return false
+		}
+		if e == t {
+			return true
+		}
+		tCode := strings.TrimSpace(t.Code)
+		return eCode != "" && tCode != "" && eCode == tCode
+	case *errx.Error:
+		if t == nil {
+			return false
+		}
+		tCode := strings.TrimSpace(t.Code)
+		return eCode != "" && tCode != "" && eCode == tCode
+	default:
+		return false
+	}
+}
+
+func toErrxKind(k ErrorKind) errx.Kind {
+	switch k {
+	case KindBadRequest:
+		return errx.KindBadRequest
+	case KindUnauthorized:
+		return errx.KindUnauthorized
+	case KindForbidden:
+		return errx.KindForbidden
+	case KindNotFound:
+		return errx.KindNotFound
+	case KindConflict:
+		return errx.KindConflict
+	case KindPreconditionFailed:
+		return errx.KindPreconditionFailed
+	case KindUnprocessableEntity:
+		return errx.KindUnprocessableEntity
+	case KindNotImplemented:
+		return errx.KindNotImplemented
+	case KindBadGateway:
+		return errx.KindBadGateway
+	case KindServiceUnavailable:
+		return errx.KindServiceUnavailable
+	default:
+		return errx.KindInternal
+	}
+}
+
+func fromErrxKind(k errx.Kind) ErrorKind {
+	switch k {
+	case errx.KindBadRequest:
+		return KindBadRequest
+	case errx.KindUnauthorized:
+		return KindUnauthorized
+	case errx.KindForbidden:
+		return KindForbidden
+	case errx.KindNotFound:
+		return KindNotFound
+	case errx.KindConflict:
+		return KindConflict
+	case errx.KindPreconditionFailed:
+		return KindPreconditionFailed
+	case errx.KindUnprocessableEntity:
+		return KindUnprocessableEntity
+	case errx.KindNotImplemented:
+		return KindNotImplemented
+	case errx.KindBadGateway:
+		return KindBadGateway
+	case errx.KindServiceUnavailable:
+		return KindServiceUnavailable
+	default:
+		return KindInternal
+	}
+}
+
+func kindFromHTTPStatus(status int) ErrorKind {
+	switch status {
+	case http.StatusBadRequest:
+		return KindBadRequest
+	case http.StatusUnauthorized:
+		return KindUnauthorized
+	case http.StatusForbidden:
+		return KindForbidden
+	case http.StatusNotFound:
+		return KindNotFound
+	case http.StatusConflict:
+		return KindConflict
+	case http.StatusPreconditionFailed:
+		return KindPreconditionFailed
+	case http.StatusUnprocessableEntity:
+		return KindUnprocessableEntity
+	case http.StatusNotImplemented:
+		return KindNotImplemented
+	case http.StatusBadGateway:
+		return KindBadGateway
+	case http.StatusServiceUnavailable:
+		return KindServiceUnavailable
+	default:
+		return KindInternal
+	}
+}
+
+// FromErrx converts an *errx.Error (or an already-structured *deskkit.Error)
+// in err's chain into a *deskkit.Error, mapping Kind, Code, Public->Detail,
+// and Cause->Err. Returns nil if err is nil or contains no structured error.
+func FromErrx(err error) *Error {
+	if err == nil {
+		return nil
+	}
+	switch e := err.(type) {
+	case *Error:
+		return e
+	case *errx.Error:
+		if e == nil {
+			return nil
+		}
+		return &Error{
+			Kind:   fromErrxKind(e.Kind),
+			Code:   strings.TrimSpace(e.Code),
+			Detail: strings.TrimSpace(e.Public),
+			Err:    e.Cause,
+		}
+	}
+	if u, ok := err.(interface{ Unwrap() error }); ok {
+		return FromErrx(u.Unwrap())
+	}
+	if u, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, child := range u.Unwrap() {
+			if converted := FromErrx(child); converted != nil {
+				return converted
+			}
+		}
+		return nil
+	}
+	var xe *errx.Error
+	if errors.As(err, &xe) && xe != nil {
+		return &Error{
+			Kind:   fromErrxKind(xe.Kind),
+			Code:   strings.TrimSpace(xe.Code),
+			Detail: strings.TrimSpace(xe.Public),
+			Err:    xe.Cause,
+		}
+	}
+	return nil
+}
+
+// PublicMessage extracts a boundary-safe user-facing message from err.
+// It inspects *deskkit.Error (failing closed for KindInternal / HTTP 500),
+// deskkit.Problem, and *errx.Error in outermost-first order.
+// Returns ("", false) for nil, unclassified errors, and internal errors.
+func PublicMessage(err error) (string, bool) {
+	if err == nil {
+		return "", false
+	}
+	switch e := err.(type) {
+	case *Error:
+		if e == nil || e.isInternal() {
+			return "", false
+		}
+		if msg := strings.TrimSpace(e.Detail); msg != "" {
+			return msg, true
+		}
+		return PublicMessage(e.Err)
+	case *errx.Error:
+		if e == nil {
+			return "", false
+		}
+		if msg := strings.TrimSpace(e.Public); msg != "" {
+			return msg, true
+		}
+		if e.Kind == errx.KindInternal {
+			return "", false
+		}
+		return PublicMessage(e.Cause)
+	case Problem:
+		if msg := strings.TrimSpace(string(e)); msg != "" {
+			return msg, true
+		}
+		return "", false
+	}
+	if u, ok := err.(interface{ Unwrap() error }); ok {
+		return PublicMessage(u.Unwrap())
+	}
+	if u, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, child := range u.Unwrap() {
+			if msg, ok := PublicMessage(child); ok {
+				return msg, true
+			}
+		}
+		return "", false
+	}
+	return errx.PublicMessage(err)
 }
 
 func newKindError(kind ErrorKind, detail string, errs []error) *Error {
@@ -155,7 +424,7 @@ func ServiceUnavailable(detail string, errs ...error) *Error {
 
 // StatusError creates a structured error with an explicit HTTP status code.
 func StatusError(status int, detail string, errs ...error) *Error {
-	err := newKindError(KindInternal, detail, errs)
+	err := newKindError(kindFromHTTPStatus(status), detail, errs)
 	err.Status = status
 	return err
 }
