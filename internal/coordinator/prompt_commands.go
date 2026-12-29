@@ -479,12 +479,33 @@ func resolveGoTestTargets(explicit, allowedPaths []string) []string {
 	return out
 }
 
-func formatLocalVerifyChainCmd(testCmd, baseRef string) string {
+func shouldIncludeReflexionCheck(worktreePath string) bool {
+	wt := strings.TrimSpace(worktreePath)
+	if wt == "" {
+		return true
+	}
+	info, err := os.Stat(wt)
+	if err != nil || !info.IsDir() {
+		return true
+	}
+	openSpecInfo, err := os.Stat(filepath.Join(wt, "openspec"))
+	return err == nil && openSpecInfo.IsDir()
+}
+
+func formatLocalVerifyChainCmd(testCmd, baseRef, worktreePath string) string {
 	chained := testCmd
 	if strings.HasPrefix(chained, "cd ") {
 		chained = "(" + chained + ")"
 	}
-	return chained + " && vrn agent arch check -reflexion -strict && vrn agent arch check -erosion -base " + resolvePromptBaseRef(baseRef) + " && vrn agent test-guard -worktree"
+	parts := []string{chained}
+	if shouldIncludeReflexionCheck(worktreePath) {
+		parts = append(parts, "vrn agent arch check -reflexion -strict")
+	}
+	parts = append(parts,
+		"vrn agent arch check -erosion -base "+resolvePromptBaseRef(baseRef),
+		"vrn agent test-guard -worktree",
+	)
+	return strings.Join(parts, " && ")
 }
 
 func formatEvaluateScenarioCmd(taskKey, partKey string, requiredChecks []string, testCmd string) string {

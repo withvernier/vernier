@@ -437,7 +437,7 @@ func TestResolveProjectTestCmdNoWorktreeGradleExactMatching(t *testing.T) {
 
 func TestFormatLocalVerifyChainCmdPreservesWorktreeRootForSubdirTestCmd(t *testing.T) {
 	t.Parallel()
-	got := formatLocalVerifyChainCmd("cd web && bun test", "main")
+	got := formatLocalVerifyChainCmd("cd web && bun test", "main", "")
 	want := "(cd web && bun test) && vrn agent arch check -reflexion -strict && vrn agent arch check -erosion -base main && vrn agent test-guard -worktree"
 	if got != want {
 		t.Fatalf("formatLocalVerifyChainCmd = %q, want %q", got, want)
@@ -540,7 +540,7 @@ func TestOptimizeHeavyGoCommands(t *testing.T) {
 			if gotLocal != tc.wantLocal || gotEval != tc.wantEval {
 				t.Fatalf("optimizeHeavyGoCommands = (%q, %q), want (%q, %q)", gotLocal, gotEval, tc.wantLocal, tc.wantEval)
 			}
-			wantChain, wantEvalCmd := formatLocalVerifyChainCmd(tc.wantLocal, "main"), formatEvaluateScenarioCmd("VRN-1280", "R1", in.RequiredChecks, tc.wantEval)
+			wantChain, wantEvalCmd := formatLocalVerifyChainCmd(tc.wantLocal, "main", tc.dir), formatEvaluateScenarioCmd("VRN-1280", "R1", in.RequiredChecks, tc.wantEval)
 			dispatch, err := BuildDispatchPrompt(in)
 			if err != nil {
 				t.Fatalf("BuildDispatchPrompt: %v", err)
