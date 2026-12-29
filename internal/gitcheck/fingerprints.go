@@ -17,9 +17,15 @@ import (
 // nested .git repositories, non-regular files, and unreadable entries are
 // skipped and reported in warnings without exposing their contents.
 func ScopeFingerprints(root string, scope []string) (map[string]string, []string, error) {
+	if !filepath.IsAbs(root) || filepath.Clean(root) != root {
+		return nil, nil, ErrWorktreeRootUnverified
+	}
 	rootInfo, err := os.Lstat(root)
-	if !filepath.IsAbs(root) || filepath.Clean(root) != root || err != nil || !rootInfo.IsDir() {
-		return nil, nil, errors.New("не удалось подтвердить корень рабочего дерева")
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: %w", ErrWorktreeRootUnverified, err)
+	}
+	if !rootInfo.IsDir() {
+		return nil, nil, ErrWorktreeRootUnverified
 	}
 	entries, err := NormalizeScope(scope)
 	if err != nil {
@@ -31,7 +37,7 @@ func ScopeFingerprints(root string, scope []string) (map[string]string, []string
 	}
 	rootFS, err := os.OpenRoot(root)
 	if err != nil {
-		return nil, nil, errors.New("не удалось открыть корень рабочего дерева")
+		return nil, nil, fmt.Errorf("%w: %w", ErrWorktreeRootOpen, err)
 	}
 	defer rootFS.Close()
 

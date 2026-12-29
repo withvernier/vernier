@@ -37,7 +37,7 @@ func CheckDuplicateExtraMigrations(ctx context.Context, repoPath, treeish string
 	for _, version := range slices.Sorted(maps.Keys(duplicates)) {
 		fmt.Fprintf(&conflicts, "\n  version %d: %q", version, duplicates[version])
 	}
-	return fmt.Errorf("duplicate extra migration versions in Git tree %q:%s", treeish, conflicts.String())
+	return fmt.Errorf("%ws in Git tree %q:%s", ErrDuplicateExtraMigrationVersion, treeish, conflicts.String())
 }
 
 // FindDuplicateMigrationVersions groups distinct repository-relative extra migration paths

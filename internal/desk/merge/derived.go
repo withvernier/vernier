@@ -50,17 +50,17 @@ func CreateScratchWorkspace(ctx context.Context, repo gitcheck.Repository) (tmpR
 	}
 	tmpRoot, err = os.MkdirTemp("", "vrn-derived-*")
 	if err != nil {
-		return "", "", "", errors.New("не удалось создать изолированный каталог материализации")
+		return "", "", "", fmt.Errorf("не удалось создать изолированный каталог материализации: %w", err)
 	}
 	if err := os.Chmod(tmpRoot, 0o700); err != nil {
 		os.RemoveAll(tmpRoot)
-		return "", "", "", errors.New("не удалось ограничить права каталога материализации")
+		return "", "", "", fmt.Errorf("не удалось ограничить права каталога материализации: %w", err)
 	}
 	workDir = filepath.Join(tmpRoot, "work")
 	scratchGitDir = filepath.Join(tmpRoot, "scratch.git")
 	if err := os.Mkdir(workDir, 0o700); err != nil {
 		os.RemoveAll(tmpRoot)
-		return "", "", "", errors.New("не удалось подготовить рабочий каталог материализации")
+		return "", "", "", fmt.Errorf("не удалось подготовить рабочий каталог материализации: %w", err)
 	}
 	if err := initScratchGitRepo(ctx, scratchGitDir, filepath.Join(commonDir, "objects")); err != nil {
 		os.RemoveAll(tmpRoot)
@@ -74,14 +74,14 @@ func StageAndVerifyDerivedTree(ctx context.Context, scratchGitDir, workDir, base
 		return "", nil, err
 	}
 	if _, err := RunScratchGit(ctx, scratchGitDir, workDir, afterIdx, "read-tree", baseTreeOID); err != nil {
-		return "", nil, errors.New("не удалось подготовить индекс проверки материализации")
+		return "", nil, fmt.Errorf("не удалось подготовить индекс проверки материализации: %w", err)
 	}
 	if _, err := RunScratchGit(ctx, scratchGitDir, workDir, afterIdx, "add", "-A", "--force", "--", "."); err != nil {
-		return "", nil, errors.New("не удалось проиндексировать результаты материализации")
+		return "", nil, fmt.Errorf("не удалось проиндексировать результаты материализации: %w", err)
 	}
 	newTreeOID, err := RunScratchGit(ctx, scratchGitDir, workDir, afterIdx, "write-tree")
 	if err != nil {
-		return "", nil, errors.New("не удалось сформировать дерево результатов материализации")
+		return "", nil, fmt.Errorf("не удалось сформировать дерево результатов материализации: %w", err)
 	}
 	if newTreeOID == baseTreeOID {
 		return baseTreeOID, nil, nil
@@ -92,7 +92,7 @@ func StageAndVerifyDerivedTree(ctx context.Context, scratchGitDir, workDir, base
 		baseTreeOID, newTreeOID, "--",
 	)
 	if err != nil {
-		return "", nil, errors.New("не удалось вычислить дифф материализации")
+		return "", nil, fmt.Errorf("не удалось вычислить дифф материализации: %w", err)
 	}
 	changedPaths, err := verifyDerivedDiff(workDir, diffRaw, outputs)
 	if err != nil {
@@ -110,10 +110,10 @@ func runDerivedArtifactRule(ctx context.Context, repo gitcheck.Repository, baseT
 
 	beforeIdx := filepath.Join(tmpRoot, "before.index")
 	if _, err := RunScratchGit(ctx, scratchGitDir, workDir, beforeIdx, "read-tree", baseTreeOID); err != nil {
-		return "", errors.New("не удалось развернуть дерево слияния для материализации")
+		return "", fmt.Errorf("не удалось развернуть дерево слияния для материализации: %w", err)
 	}
 	if _, err := RunScratchGit(ctx, scratchGitDir, workDir, beforeIdx, "checkout-index", "-a", "-f"); err != nil {
-		return "", errors.New("не удалось выгрузить файлы дерева слияния для материализации")
+		return "", fmt.Errorf("не удалось выгрузить файлы дерева слияния для материализации: %w", err)
 	}
 	timeout := rule.TimeoutSec.Duration()
 	if timeout == 0 {
@@ -130,7 +130,7 @@ func runDerivedArtifactRule(ctx context.Context, repo gitcheck.Repository, baseT
 		return baseTreeOID, nil
 	}
 	if rule.VerifyOnly {
-		return "", fmt.Errorf("derived_artifacts verify_only: генерация расходится с деревом слияния (%d), первые пути %q", len(changedPaths), changedPaths[:min(5, len(changedPaths))])
+		return "", fmt.Errorf("%w (%d), первые пути %q", ErrDerivedVerifyOnlyDrift, len(changedPaths), changedPaths[:min(5, len(changedPaths))])
 	}
 	if err := repo.PublishVerifiedTree(ctx, baseTreeOID, newTreeOID, workDir, changedPaths); err != nil {
 		return "", err
@@ -146,11 +146,11 @@ func initScratchGitRepo(ctx context.Context, scratchGitDir, mainObjectsDir strin
 	)
 	cmd.Env = ScratchGitEnv("", "", "")
 	if _, err := cmd.Output(); err != nil {
-		return errors.New("не удалось инициализировать изолированное хранилище Git")
+		return fmt.Errorf("не удалось инициализировать изолированное хранилище Git: %w", err)
 	}
 	alternatesPath := filepath.Join(scratchGitDir, "objects", "info", "alternates")
 	if err := os.WriteFile(alternatesPath, []byte(mainObjectsDir+"\n"), 0600); err != nil {
-		return errors.New("не удалось подключить alternates изолированного хранилища Git")
+		return fmt.Errorf("не удалось подключить alternates изолированного хранилища Git: %w", err)
 	}
 	return nil
 }
@@ -219,7 +219,7 @@ func RunDerivedWithTimeout(ctx context.Context, workDir, command string, timeout
 	cmd.WaitDelay = 2 * time.Second
 	if out, err := cmd.CombinedOutput(); err != nil {
 		if errors.Is(cmdCtx.Err(), context.DeadlineExceeded) {
-			return errors.New("материализация derived_artifacts превысила таймаут")
+			return fmt.Errorf("%w: %w (%w)", ErrDerivedMaterializationTimeout, cmdCtx.Err(), err)
 		}
 		trimmed := strings.TrimSpace(string(out))
 		if len(trimmed) > 512 {
@@ -228,7 +228,10 @@ func RunDerivedWithTimeout(ctx context.Context, workDir, command string, timeout
 		if trimmed != "" {
 			slog.Warn(fmt.Sprintf("derived regen command failed: %v: %s", err, trimmed))
 		}
-		return errors.New("команда материализации derived_artifacts завершилась с ошибкой")
+		if cmdCtx.Err() != nil {
+			return fmt.Errorf("%w: %w (%w)", ErrDerivedMaterializationFailed, cmdCtx.Err(), err)
+		}
+		return fmt.Errorf("%w: %w", ErrDerivedMaterializationFailed, err)
 	}
 	return nil
 }
@@ -264,13 +267,13 @@ func cleanDerivedCommandEnv(base []string) []string {
 func ensureNoNestedGitDir(workDir string) error {
 	return filepath.WalkDir(workDir, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			return errors.New("не удалось проверить каталог материализации на вложенные .git")
+			return fmt.Errorf("не удалось проверить каталог материализации на вложенные .git: %w", walkErr)
 		}
 		if path == workDir {
 			return nil
 		}
 		if strings.EqualFold(strings.TrimRight(d.Name(), " ."), ".git") {
-			return errors.New("материализация derived_artifacts создала запрещённый путь .git")
+			return ErrDerivedGitForbidden
 		}
 		return nil
 	})
@@ -283,21 +286,21 @@ func verifyDerivedDiff(workDir string, raw []byte, outputs []string) ([]string, 
 		name, next, hasName := strings.Cut(tail, "\x00")
 		fields := strings.Fields(header)
 		if !hasHeader || !hasName || len(fields) != 5 || !strings.HasPrefix(header, ":") {
-			return nil, errors.New("не удалось разобрать список изменений материализации")
+			return nil, ErrDerivedDiffParse
 		}
 		newMode := fields[1]
 		switch newMode {
 		case "000000", "100644", "100755":
 		case "120000":
-			return nil, fmt.Errorf("материализация derived_artifacts создала запрещённую символическую ссылку %q", name)
+			return nil, fmt.Errorf("%w %q", ErrDerivedSymlinkForbidden, name)
 		default:
-			return nil, fmt.Errorf("материализация derived_artifacts создала неподдерживаемый тип объекта %q", name)
+			return nil, fmt.Errorf("%w %q", ErrDerivedUnsupportedObject, name)
 		}
 		if _, err := gitcheck.NormalizeScope([]string{name}); err != nil {
-			return nil, fmt.Errorf("материализация derived_artifacts затронула недопустимый путь %q", name)
+			return nil, fmt.Errorf("%w %q: %w", ErrDerivedInvalidPath, name, err)
 		}
 		if !PathMatchesScopeList(name, outputs) {
-			return nil, fmt.Errorf("материализация derived_artifacts изменила путь %q вне разрешённых outputs", name)
+			return nil, fmt.Errorf("%w: %q", ErrDerivedOutsideOutputs, name)
 		}
 		if newMode != "000000" {
 			if err := VerifyDerivedWorkFile(workDir, name); err != nil {
@@ -316,24 +319,24 @@ func VerifyDerivedWorkFile(workDir, relPath string) error {
 	target := filepath.Join(workDir, filepath.FromSlash(relPath))
 	for part := range strings.SplitSeq(relPath, "/") {
 		if strings.EqualFold(strings.TrimRight(part, " ."), ".git") {
-			return fmt.Errorf("материализация derived_artifacts затронула запрещённый путь %q", relPath)
+			return fmt.Errorf("%w: %q", ErrDerivedGitForbidden, relPath)
 		}
 		current = filepath.Join(current, part)
 		info, err := os.Lstat(current)
 		if err != nil {
-			return fmt.Errorf("не удалось проверить файл материализации %q", relPath)
+			return fmt.Errorf("не удалось проверить файл материализации %q: %w", relPath, err)
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("материализация derived_artifacts создала символическую ссылку в пути %q", relPath)
+			return fmt.Errorf("%w: %q", ErrDerivedSymlinkForbidden, relPath)
 		}
 		if current == target {
 			if !info.Mode().IsRegular() {
-				return fmt.Errorf("результат материализации %q не является обычным файлом", relPath)
+				return fmt.Errorf("%w: результат материализации %q не является обычным файлом", ErrDerivedUnsupportedObject, relPath)
 			}
 			return nil
 		}
 		if !info.IsDir() {
-			return fmt.Errorf("компонент пути материализации %q не является каталогом", relPath)
+			return fmt.Errorf("%w: компонент пути материализации %q не является каталогом", ErrDerivedInvalidPath, relPath)
 		}
 	}
 	return nil

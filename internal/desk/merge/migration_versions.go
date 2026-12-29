@@ -2,8 +2,10 @@ package merge
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -123,12 +125,67 @@ func (c migrationConfig) checkVersions(ctx context.Context, repo gitcheck.Reposi
 				names = append(names, entry.name)
 			}
 		}
-		if err := pgops.CheckExtraMigrationVersions(dir, names); err != nil {
-			if strings.Contains(err.Error(), "duplicate extra migration version") {
-				return deskkit.Conflict(err.Error(), err)
-			}
-			return deskkit.Problem(err.Error())
+		if err := checkExtraMigrationVersions(dir, names); err != nil {
+			return classifyMigrationVersionError(err)
 		}
 	}
 	return wrapMergeContextError(ctx, ctx.Err())
+}
+
+type duplicateMigrationVersionError struct {
+	err error
+}
+
+func (e duplicateMigrationVersionError) Error() string {
+	return e.err.Error()
+}
+
+func (e duplicateMigrationVersionError) Unwrap() []error {
+	return []error{gitcheck.ErrDuplicateExtraMigrationVersion, e.err}
+}
+
+func checkExtraMigrationVersions(dir string, names []string) error {
+	err := pgops.CheckExtraMigrationVersions(dir, names)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, gitcheck.ErrDuplicateExtraMigrationVersion) {
+		return err
+	}
+	if hasDuplicateExtraMigrationVersion(names) {
+		return duplicateMigrationVersionError{err: err}
+	}
+	return err
+}
+
+func classifyMigrationVersionError(err error) error {
+	if errors.Is(err, gitcheck.ErrDuplicateExtraMigrationVersion) {
+		return deskkit.Conflict(err.Error(), err)
+	}
+	return deskkit.Problem(err.Error())
+}
+
+func hasDuplicateExtraMigrationVersion(names []string) bool {
+	seen := make(map[int64]struct{}, len(names))
+	for _, name := range names {
+		if !strings.HasSuffix(name, ".sql") || strings.HasPrefix(name, "probe_") {
+			continue
+		}
+		i := 0
+		for i < len(name) && name[i] >= '0' && name[i] <= '9' {
+			i++
+		}
+		if i == 0 || i == len(name) || (name[i] != '_' && name[i] != '.') {
+			return false
+		}
+		version, err := strconv.ParseInt(name[:i], 10, 64)
+		if err != nil || version <= 0 {
+			return false
+		}
+		if _, exists := seen[version]; exists {
+			return true
+		}
+		seen[version] = struct{}{}
+	}
+	return false
 }

@@ -280,9 +280,15 @@ func CheckWritePaths(root string, scope, paths []string) error {
 	if err != nil {
 		return err
 	}
+	if !filepath.IsAbs(root) || filepath.Clean(root) != root {
+		return ErrWorktreeRootUnverified
+	}
 	info, err := os.Lstat(root)
-	if !filepath.IsAbs(root) || filepath.Clean(root) != root || err != nil || !info.IsDir() {
-		return errors.New("не удалось подтвердить корень рабочего дерева")
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrWorktreeRootUnverified, err)
+	}
+	if !info.IsDir() {
+		return ErrWorktreeRootUnverified
 	}
 	for _, raw := range paths {
 		// Do not clean away a link/.. pair before checking the original path.
@@ -316,7 +322,7 @@ func checkWorktreeFile(root, name string) error {
 			return nil
 		}
 		if err != nil {
-			return fmt.Errorf("не удалось проверить путь %q", name)
+			return fmt.Errorf("не удалось проверить путь %q: %w", name, err)
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
 			return fmt.Errorf("путь %q содержит символическую ссылку", name)
@@ -334,6 +340,9 @@ func checkWorktreeFile(root, name string) error {
 			return fmt.Errorf("часть пути %q не является каталогом", name)
 		}
 		if _, err := os.Lstat(filepath.Join(current, ".git")); !errors.Is(err, os.ErrNotExist) {
+			if err != nil {
+				return fmt.Errorf("не удалось исключить вложенный репозиторий в пути %q: %w", name, err)
+			}
 			return fmt.Errorf("не удалось исключить вложенный репозиторий в пути %q", name)
 		}
 	}
@@ -369,7 +378,7 @@ func (r Repository) diffPathsAllowed(ctx context.Context, base, head string, all
 	cmd.Env = append(cmd.Env, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, errors.New("не удалось сравнить деревья коммитов Git")
+		return nil, fmt.Errorf("не удалось сравнить деревья коммитов Git: %w", err)
 	}
 	seen := map[string]bool{}
 	var paths []string
