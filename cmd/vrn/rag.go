@@ -389,7 +389,11 @@ func callDeskOperatorRAG(env *ctxRunEnv, method, reqPath string, payload any, ti
 	}
 	hc := &http.Client{Timeout: timeout, Transport: tr}
 
-	tokens := resolveLocalOperatorTokens(env, env.port, probeDataDirFromContext(ctx), nil)
+	dataDir := probeDataDirFromContext(ctx)
+	if dataDir == "" {
+		dataDir = env.target.DataDir
+	}
+	tokens := resolveLocalOperatorTokens(env, env.port, dataDir, nil)
 	if len(tokens) == 0 {
 		return nil, errors.New("токен оператора vrn-desk не найден (запустите vrn desk start)")
 	}
@@ -496,24 +500,4 @@ func resolveCLIRuntimeConfig(lookup func(string) (string, bool)) cliRuntimeConfi
 		}
 	}
 	return cfg
-}
-
-func resolveLocalOperatorTokens(env *ctxRunEnv, port int, dataDir string, lookup func(string) (string, bool)) []string {
-	cfg := resolveCLIRuntimeConfig(lookup)
-	var tokens []string
-	add := func(raw string) {
-		if tok := strings.TrimSpace(raw); tok != "" && !slices.Contains(tokens, tok) {
-			tokens = append(tokens, tok)
-		}
-	}
-	// Strict priority: CLI (--token / target token) > env (VRN_OPERATOR_TOKEN) > dataDir/default operator.token files.
-	if env != nil {
-		add(env.rawToken)
-		add(env.target.Token)
-	}
-	add(cfg.OperatorToken)
-	for _, tok := range loadOperatorTokenCandidates(port, dataDir) {
-		add(tok)
-	}
-	return tokens
 }

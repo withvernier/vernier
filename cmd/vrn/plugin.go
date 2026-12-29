@@ -434,7 +434,7 @@ func callDeskOperatorPlugin(env *ctxRunEnv, method, reqPath string, payload any,
 		return nil, err
 	}
 	hc := &http.Client{Timeout: timeout, Transport: tr}
-	tokens := resolveLocalOperatorTokens(env, env.port, probeDataDirFromContext(ctx), nil)
+	tokens := resolveLocalOperatorTokens(env, env.port, cmp.Or(probeDataDirFromContext(ctx), env.target.DataDir), nil)
 	if len(tokens) == 0 {
 		return nil, errors.New("operator token for vrn-desk not found (run 'vrn desk start')")
 	}

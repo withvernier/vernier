@@ -47,6 +47,7 @@ type TargetConfig struct {
 	ProjectID    string
 	RepoHash     string
 	RepoFullName string
+	DataDir      string
 	Token        string
 	CACert       string
 	ProfileName  string
@@ -274,9 +275,11 @@ func LocalTargetConfig(port int, pinned bool, token, caCert, actor string) Targe
 	}
 	baseURL := LocalBaseURL(port)
 	var bearer string
+	var dataDir string
 	if actor == "operator" {
 		if dir, err := dataDirForPort(port); err == nil {
-			bearer = localBearerToken(token, baseURL, actor, dir)
+			dataDir = strings.TrimSpace(dir)
+			bearer = localBearerToken(token, baseURL, actor, dataDir)
 		}
 	} else {
 		bearer = ResolveBearerToken(token, baseURL, actor, false)
@@ -284,6 +287,7 @@ func LocalTargetConfig(port int, pinned bool, token, caCert, actor string) Targe
 	return TargetConfig{
 		BaseURL:    baseURL,
 		Origin:     baseURL,
+		DataDir:    dataDir,
 		Token:      bearer,
 		CACert:     strings.TrimSpace(caCert),
 		Port:       port,
@@ -434,12 +438,14 @@ func resolveLocalTarget(opts TargetOptions, actor string) (TargetConfig, error) 
 		return TargetConfig{}, err
 	}
 	baseURL := LocalBaseURL(rec.Port)
+	dataDir := strings.TrimSpace(rec.DataDir)
 	return TargetConfig{
 		BaseURL: baseURL, Origin: baseURL,
 		ProjectID: rec.ProjectID, RepoHash: rec.RepoHash, RepoFullName: rec.RepoFullName,
-		Token:  localBearerToken(opts.Token, baseURL, actor, rec.DataDir),
-		CACert: strings.TrimSpace(opts.CACert),
-		Port:   rec.Port, PortPinned: pinned,
+		DataDir: dataDir,
+		Token:   localBearerToken(opts.Token, baseURL, actor, dataDir),
+		CACert:  strings.TrimSpace(opts.CACert),
+		Port:    rec.Port, PortPinned: pinned,
 	}, nil
 }
 
