@@ -1,20 +1,81 @@
 package desk
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
+	"vernier/internal/desk/orchestration/coordination"
 	"vernier/internal/desk/plugindesk"
 	"vernier/pkg/pluginapi"
 )
+
+type stubDevRetrySupervisor struct {
+	mu      sync.Mutex
+	q       *dbgen.Queries
+	started []coordination.CoordinatorDispatch
+}
+
+func (s *stubDevRetrySupervisor) StartDispatch(ctx context.Context, d coordination.CoordinatorDispatch, _ coordinator.RunnerProfile) error {
+	s.mu.Lock()
+	s.started = append(s.started, d)
+	q := s.q
+	s.mu.Unlock()
+	if q != nil {
+		_, err := q.CoordinatorMarkDispatchRunning(ctx, dbgen.CoordinatorMarkDispatchRunningParams{
+			ID: d.ID, Branch: "coord/dev-retry-" + strconv.FormatInt(d.ID, 10), Pid: 55, Pgid: 55,
+		})
+		return err
+	}
+	return nil
+}
+
+func (s *stubDevRetrySupervisor) StopDispatch(context.Context, int64) error { return nil }
+func (s *stubDevRetrySupervisor) ReadLogTail(int64, int) (string, error)    { return "", nil }
+func (s *stubDevRetrySupervisor) startedCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.started)
+}
+
+func createOpenDeveloperRetryTask(t *testing.T, a *App, q *dbgen.Queries, title string) (string, string) {
+	t.Helper()
+	ctx := t.Context()
+	opCtx := deskkit.WithPrincipal(ctx, deskkit.Principal{Role: RoleOperator, ID: "operator:local"})
+	agentCtx := deskkit.WithPrincipal(ctx, deskkit.Principal{Role: RoleAgent, ID: "agent:token"})
+	curRev, err := q.GetDeskRev(ctx)
+	if err != nil {
+		t.Fatalf("GetDeskRev: %v", err)
+	}
+	created, err := applyChange(a, opCtx, Command{Action: "create", Rev: curRev, Title: title, Repo: a.project, Branch: "main"})
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	planRes, err := applyChange(a, agentCtx, Command{
+		Action: "plan", Task: created.Task, Rev: created.Rev,
+		Rows: []Criteria{{Text: title + " part", Paths: []string{"README.md"}}},
+	})
+	if err != nil {
+		t.Fatalf("plan task: %v", err)
+	}
+	if _, err := applyChange(a, opCtx, Command{Action: "approve", ID: planRes.Request, Rev: planRes.Rev}); err != nil {
+		t.Fatalf("approve plan: %v", err)
+	}
+	snap, err := a.coordination().CoordinatorEngine().LoadScheduleSnapshot(ctx)
+	if err != nil || len(snap.Tasks) == 0 {
+		t.Fatalf("LoadScheduleSnapshot: tasks=%d err=%v", len(snap.Tasks), err)
+	}
+	return created.Task, snap.Tasks[0].Key()
+}
 
 func syntheticDeveloperSecret() string {
 	return "ghp_" + "1234567890abcdef1234567890abcdef1234"
@@ -194,10 +255,13 @@ func TestTelegramDeveloperActionsBreakerAndRetry(t *testing.T) {
 		t.Fatalf("breaker state not cleared in DB: %+v", stAfter)
 	}
 
-	// 2. Seed one failed dispatch and one running dispatch.
+	// 2. Create a real open task (results_due, unfinished R1), seed one failed dispatch and one running dispatch.
+	taskID, taskKey := createOpenDeveloperRetryTask(t, a, q, "Retry target")
+	sup := &stubDevRetrySupervisor{q: q}
+	a.coordination().SetCoordinatorSupervisor(sup)
 	failedRow, err := q.CoordinatorInsertQueuedRetry(ctx, dbgen.CoordinatorInsertQueuedRetryParams{
-		TaskKey: "VRN-1348", TaskTitle: "Retry target", PartKey: "R2", PlanVersion: 3,
-		Repo: a.project, Priority: 1, ProfileID: "codex", Holder: "coord:codex:VRN-1348:R2",
+		TaskID: &taskID, TaskKey: taskKey, TaskTitle: "Retry target", PartKey: "R1", PlanVersion: 1,
+		Repo: a.project, Priority: 1, ProfileID: "codex", Holder: "coord:codex:" + taskKey + ":R1",
 		BaseRef: "main", TriggerEvent: "test", Paths: []byte(`["README.md"]`),
 	})
 	if err != nil {
@@ -228,10 +292,13 @@ func TestTelegramDeveloperActionsBreakerAndRetry(t *testing.T) {
 		t.Fatalf("retry(running) = (%+v, %v), want no-op message", runRetry, err)
 	}
 
-	// Retrying failed dispatch by ID MUST enqueue a new dispatch row.
+	// Retrying failed dispatch by ID MUST launch a new dispatch via supervisor (no zombie queued row).
 	rMsg, err := facade.RunDeveloperCommand(ctx, "retry", strconv.FormatInt(failedRow.ID, 10), pluginapi.NotifyRedactionSummary)
 	if err != nil || !strings.Contains(rMsg.Text, "**1**") {
 		t.Fatalf("RunDeveloperCommand(retry, failed) = (%+v, %v)", rMsg, err)
+	}
+	if sup.startedCount() != 1 {
+		t.Fatalf("supervisor started count = %d, want 1", sup.startedCount())
 	}
 	rows, err := q.CoordinatorListDispatches(ctx, 10)
 	if err != nil {
@@ -239,13 +306,13 @@ func TestTelegramDeveloperActionsBreakerAndRetry(t *testing.T) {
 	}
 	foundNew := false
 	for _, r := range rows {
-		if r.ID != failedRow.ID && r.TaskKey == "VRN-1348" && r.TriggerEvent == "chat_dev_retry" {
+		if r.ID != failedRow.ID && r.TaskKey == taskKey && r.TriggerEvent == "retry" && r.Status == coordinator.DispatchRunning {
 			foundNew = true
 			break
 		}
 	}
 	if !foundNew {
-		t.Fatalf("expected new queued retry dispatch for VRN-1348, got rows=%+v", rows)
+		t.Fatalf("expected new running retry dispatch for %s with trigger_event=retry, got rows=%+v", taskKey, rows)
 	}
 }
 

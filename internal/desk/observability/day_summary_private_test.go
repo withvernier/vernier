@@ -45,7 +45,7 @@ func seedDaySummaryPrivateFixture(t *testing.T, ctx context.Context, pool *pgxpo
 		)
 		desktest.MustExec(t, ctx, pool, `INSERT INTO message_task (message_id, task_id) VALUES ($1, $2)`, msgID, taskID)
 		desktest.MustExec(t, ctx, pool,
-			`INSERT INTO question (letter_id, plan_rev, options) VALUES ($1, 1, ARRAY['A', 'B'])`,
+			`INSERT INTO question (letter_id, plan_rev, options) VALUES ($1, 0, ARRAY['A', 'B'])`,
 			msgID,
 		)
 	}

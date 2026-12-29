@@ -22,7 +22,6 @@ import (
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/orchestration/coordination"
 	"vernier/internal/desk/orchestration/integration"
-	"vernier/internal/desk/pgops"
 	"vernier/internal/desk/plugindesk"
 	"vernier/internal/desk/runtime"
 	"vernier/internal/gitcheck"
@@ -351,7 +350,7 @@ func (f appChatSurfaceFacade) RunDeveloperCommand(ctx context.Context, action, t
 		"doctor":          func() (plugindesk.ChatSemanticMessage, error) { return f.devDoctorMD(ctx, q) },
 		"git":             func() (plugindesk.ChatSemanticMessage, error) { return f.devGitMD(ctx, redaction) },
 		"breaker":         func() (plugindesk.ChatSemanticMessage, error) { return f.devBreakerMD(ctx, q) },
-		"retry":           func() (plugindesk.ChatSemanticMessage, error) { return f.devRetryMD(ctx, q, target) },
+		"retry":           func() (plugindesk.ChatSemanticMessage, error) { return f.devRetryMD(ctx, target) },
 		"prune":           func() (plugindesk.ChatSemanticMessage, error) { return f.devPruneMD(ctx, q, false) },
 		"prune:confirm":   func() (plugindesk.ChatSemanticMessage, error) { return f.devPruneMD(ctx, q, true) },
 		"cleanup":         func() (plugindesk.ChatSemanticMessage, error) { return devCleanupMD(ctx, f.app, true) },
@@ -467,34 +466,16 @@ func (f appChatSurfaceFacade) devBreakerMD(ctx context.Context, q *dbgen.Queries
 	}
 	return chatMD(fmt.Sprintf("⚡ **Breaker сброшен** · Режим Координатора: `%s`", updated.Mode)), err
 }
-func (f appChatSurfaceFacade) devRetryMD(ctx context.Context, q *dbgen.Queries, target string) (plugindesk.ChatSemanticMessage, error) {
-	opCtx := runtime.ChatOperatorContext(ctx)
-	rows, err := q.CoordinatorListDispatches(ctx, developerFleetScanLimit)
+func (f appChatSurfaceFacade) devRetryMD(ctx context.Context, target string) (plugindesk.ChatSemanticMessage, error) {
+	eng := f.app.coordination().CoordinatorEngine()
+	if eng == nil {
+		return plugindesk.ChatSemanticMessage{Text: "Нет failed/stalled запусков для повтора.", Format: pluginapi.ChatFormatPlain}, nil
+	}
+	retried, err := eng.RetryFailedBatch(runtime.ChatOperatorContext(ctx), target, developerRetryBatchLimit)
 	if err != nil {
 		return plugindesk.ChatSemanticMessage{}, err
 	}
-	eng, retried := f.app.coordination().CoordinatorEngine(), 0
-	for _, p := range rows {
-		repoKey, effProfile := cmp.Or(strings.TrimSpace(p.Repo), strings.TrimSpace(f.app.project)), cmp.Or(strings.TrimSpace(p.ProfileID), "default")
-		if retried >= developerRetryBatchLimit || !isRetryableDispatchStatus(p.Status) || repoKey == "" || (f.app.project != "" && repoKey != f.app.project) || (target != "" && strconv.FormatInt(p.ID, 10) != target && !strings.EqualFold(strings.TrimSpace(p.TaskKey), target)) {
-			continue
-		}
-		if p.Status == coordinator.DispatchStalled && eng != nil && eng.Dispatcher().Supervisor != nil {
-			pgops.LogNonFatalErrf(eng.Dispatcher().Supervisor.StopDispatch(opCtx, p.ID), "chat.dev.retry.stop_stalled(id=%d)", p.ID)
-		}
-		if pgx.BeginFunc(opCtx, f.app.db, func(tx pgx.Tx) error {
-			txq := dbgen.New(tx)
-			err := coord.CheckParallelCapacity(opCtx, txq)
-			if err == nil {
-				_ = txq.CoordinatorDeletePendingForTaskPart(opCtx, dbgen.CoordinatorDeletePendingForTaskPartParams{TaskKey: p.TaskKey, PartKey: p.PartKey})
-				_, err = txq.CoordinatorInsertQueuedRetry(opCtx, dbgen.CoordinatorInsertQueuedRetryParams{TaskID: p.TaskID, TaskKey: p.TaskKey, TaskTitle: p.TaskTitle, PartKey: p.PartKey, PlanVersion: p.PlanVersion, Repo: repoKey, Priority: p.Priority, ProfileID: effProfile, Holder: coord.Holder(effProfile, p.TaskKey, p.PartKey), BaseRef: p.BaseRef, StackBasePart: p.StackBasePart, StackBaseBranch: p.StackBaseBranch, StackBaseSha: p.StackBaseSha, TriggerEvent: "chat_dev_retry", TriggerRev: p.TriggerRev, Paths: p.Paths})
-			}
-			return err
-		}) == nil {
-			retried++
-		}
-	}
-	return map[bool]plugindesk.ChatSemanticMessage{true: chatMD(fmt.Sprintf("🔁 Повторно поставлено в очередь: **%d**", retried)), false: {Text: "Нет failed/stalled запусков для повтора.", Format: pluginapi.ChatFormatPlain}}[retried > 0], nil
+	return map[bool]plugindesk.ChatSemanticMessage{true: chatMD(fmt.Sprintf("🔁 Повторно запущено: **%d**", len(retried))), false: {Text: "Нет failed/stalled запусков для повтора.", Format: pluginapi.ChatFormatPlain}}[len(retried) > 0], nil
 }
 func (f appChatSurfaceFacade) devPruneMD(ctx context.Context, q *dbgen.Queries, execute bool) (plugindesk.ChatSemanticMessage, error) {
 	proj, repo, err := f.activeProjectRepo()

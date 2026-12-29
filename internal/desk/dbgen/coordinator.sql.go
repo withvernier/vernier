@@ -702,7 +702,10 @@ ORDER BY
 		WHEN 'pending_confirm' THEN 3
 		ELSE 4
 	END,
-	priority ASC,
+	CASE
+		WHEN status IN ('stalled', 'running', 'queued', 'pending_confirm') THEN priority
+		ELSE 0
+	END ASC,
 	id DESC
 LIMIT $1
 `
