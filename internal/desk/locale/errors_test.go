@@ -68,10 +68,10 @@ func TestLocalizeErrorContextAndCatalogCodes(t *testing.T) {
 		if got, want := LocalizeError(ctxEN, deskkit.ErrTaintBlocked), i18n.T(i18n.LocaleEN, "desk.error.taint_blocked"); got != want {
 			t.Fatalf("EN taint = %q, want %q", got, want)
 		}
-		if got, want := LocalizeError(ctxRU, deskkit.MissingConfirmation), deskkit.MissingConfirmation.Error(); got != want {
+		if got, want := LocalizeError(ctxRU, deskkit.MissingConfirmation), i18n.T(i18n.LocaleRU, "desk.error.missing_confirmation"); got != want {
 			t.Fatalf("RU missing confirmation = %q, want %q", got, want)
 		}
-		if got, want := LocalizeError(ctxEN, deskkit.MissingConfirmation), enMissingConfirmationErrorMsg; got != want {
+		if got, want := LocalizeError(ctxEN, deskkit.MissingConfirmation), i18n.T(i18n.LocaleEN, "desk.error.missing_confirmation"); got != want {
 			t.Fatalf("EN missing confirmation = %q, want %q", got, want)
 		}
 		if got, want := LocalizeError(ctxRU, &pgconn.PgError{Code: pgCodeQueryCanceled}), deskkit.DBTimeoutAPIErrorMessage; got != want {
@@ -90,12 +90,14 @@ func TestLocalizeErrorContextAndCatalogCodes(t *testing.T) {
 			errx.Internal("unknown_internal", "", errors.New("token=abc123")),
 		} {
 			gotEN := LocalizeError(ctxEN, err)
-			if gotEN != enInternalAPIErrorMessage || strings.Contains(gotEN, "secret") || strings.Contains(gotEN, "token") {
-				t.Fatalf("EN fail-closed failed for %v: got %q", err, gotEN)
+			wantEN := i18n.T(i18n.LocaleEN, "desk.error.internal")
+			if gotEN != wantEN || strings.Contains(gotEN, "secret") || strings.Contains(gotEN, "token") {
+				t.Fatalf("EN fail-closed failed for %v: got %q, want %q", err, gotEN, wantEN)
 			}
 			gotRU := LocalizeError(ctxRU, err)
-			if gotRU != deskkit.InternalAPIErrorMessage {
-				t.Fatalf("RU fail-closed failed for %v: got %q, want %q", err, gotRU, deskkit.InternalAPIErrorMessage)
+			wantRU := i18n.T(i18n.LocaleRU, "desk.error.internal")
+			if gotRU != wantRU {
+				t.Fatalf("RU fail-closed failed for %v: got %q, want %q", err, gotRU, wantRU)
 			}
 		}
 	})
@@ -172,7 +174,7 @@ func TestToHumaErrorContext(t *testing.T) {
 			ctx:        ctxEN,
 			err:        deskkit.MissingConfirmation,
 			wantStatus: http.StatusUnprocessableEntity,
-			wantDetail: enMissingConfirmationErrorMsg,
+			wantDetail: i18n.T(i18n.LocaleEN, "desk.error.missing_confirmation"),
 		},
 		{
 			name:       "problem_400",
@@ -214,7 +216,7 @@ func TestToHumaErrorContext(t *testing.T) {
 			ctx:        ctxEN,
 			err:        errors.New("raw internal panic"),
 			wantStatus: http.StatusInternalServerError,
-			wantDetail: enInternalAPIErrorMessage,
+			wantDetail: i18n.T(i18n.LocaleEN, "desk.error.internal"),
 		},
 	}
 

@@ -17,7 +17,7 @@ import (
 
 const (
 	pgCodeQueryCanceled           = "57014"
-	enInternalAPIErrorMessage     = "Failed to process the record. Check the data and refresh the page."
+	enInternalAPIErrorMessage     = "Unable to process the request. Check your input and refresh the page."
 	enDBTimeoutAPIErrorMessage    = "Database is temporarily overloaded (query timeout). Please retry."
 	enGatewayTimeoutAPIErrorMsg   = "Operation timed out. Please retry."
 	enMissingConfirmationErrorMsg = "Confirm that you have reviewed the consequences of this change."
