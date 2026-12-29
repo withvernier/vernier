@@ -178,28 +178,43 @@ func (w Worktrees) ValidateResume(ctx context.Context, repo gitcheck.Repository,
 // No target ref, index or existing worktree is changed. The primary parent's
 // timestamp fixes the join ID across scheduling, launch and native resume.
 func MaterializeStack(ctx context.Context, repo gitcheck.Repository, sb *schedule.StackBase) (string, error) {
+	return materializeStackForPart(ctx, repo, schedule.Part{}, schedule.Task{}, nil, sb)
+}
+
+func materializeStackForPart(
+	ctx context.Context,
+	repo gitcheck.Repository,
+	part schedule.Part,
+	task schedule.Task,
+	taskByKey map[string]schedule.Task,
+	sb *schedule.StackBase,
+) (string, error) {
 	if sb == nil || !isCommitSHA(sb.SHA) || !slices.IsSorted(sb.ExtraParents) {
 		return "", errors.New("неверная основа запуска")
 	}
-	if len(sb.ExtraParents) == 0 {
-		return sb.SHA, nil
+	sanitized, ok := sanitizeStackBaseForPart(ctx, repo, part, task, taskByKey, sb)
+	if !ok || sanitized == nil {
+		return "", errors.New("база запуска включает незавершённую чужую задачу без явной зависимости")
 	}
-	plans := make([]gitcheck.Integration, 0, len(sb.ExtraParents))
-	args := []string{"commit-tree", "", "-p", sb.SHA}
-	for i, sha := range sb.ExtraParents {
-		if !isCommitSHA(sha) || sha == sb.SHA || i > 0 && sha == sb.ExtraParents[i-1] {
+	if len(sanitized.ExtraParents) == 0 {
+		return sanitized.SHA, nil
+	}
+	plans := make([]gitcheck.Integration, 0, len(sanitized.ExtraParents))
+	args := []string{"commit-tree", "", "-p", sanitized.SHA}
+	for i, sha := range sanitized.ExtraParents {
+		if !isCommitSHA(sha) || sha == sanitized.SHA || i > 0 && sha == sanitized.ExtraParents[i-1] {
 			return "", errors.New("неверный дополнительный родитель")
 		}
 		plans = append(plans, gitcheck.Integration{SHA: sha, CanMerge: true})
 		args = append(args, "-p", sha)
 	}
-	batch := repo.CheckBatchCompatibility(ctx, sb.SHA, plans)
+	batch := repo.CheckBatchCompatibility(ctx, sanitized.SHA, plans)
 	if len(batch.Compatible) != len(plans) || !isCommitSHA(batch.CombinedTreeOID) {
 		return "", errors.New("родители не образуют чистую общую базу")
 	}
 	args[1] = batch.CombinedTreeOID
 	git := gitcmd.Repo{Path: repo.Path}
-	stamp, err := git.Run(ctx, "show", "-s", "--format=%ct", sb.SHA, "--")
+	stamp, err := git.Run(ctx, "show", "-s", "--format=%ct", sanitized.SHA, "--")
 	if err != nil {
 		return "", err
 	}
@@ -222,11 +237,39 @@ func MaterializeStack(ctx context.Context, repo gitcheck.Repository, sb *schedul
 // Manual retry may still supply a primary tip. Reconstruct the join from
 // the current approved plan, and reject a pinned join that no longer matches.
 func CheckLaunchStack(ctx context.Context, repo gitcheck.Repository, d *coordinator.Dispatch, sb *schedule.StackBase) error {
-	sha, err := MaterializeStack(ctx, repo, sb)
+	return checkLaunchStackForPart(ctx, repo, d, schedule.Part{}, schedule.Task{}, nil, sb)
+}
+
+func checkLaunchStackForPart(
+	ctx context.Context,
+	repo gitcheck.Repository,
+	d *coordinator.Dispatch,
+	part schedule.Part,
+	task schedule.Task,
+	taskByKey map[string]schedule.Task,
+	sb *schedule.StackBase,
+) error {
+	if part.Repo == "" {
+		part.Repo = firstNonEmpty(d.Repo, repo.Key)
+	}
+	if part.Task == "" {
+		part.Task = d.TaskKey
+	}
+	if part.Part == "" {
+		part.Part = d.PartKey
+	}
+	if sb == nil || !isCommitSHA(sb.SHA) || !slices.IsSorted(sb.ExtraParents) {
+		return errors.New("неверная основа запуска")
+	}
+	sanitized, ok := sanitizeStackBaseForPart(ctx, repo, part, task, taskByKey, sb)
+	if !ok || sanitized == nil {
+		return errors.New("база запуска включает незавершённую чужую задачу без явной зависимости")
+	}
+	sha, err := materializeStackForPart(ctx, repo, part, task, nil, sanitized)
 	if err != nil {
 		return err
 	}
-	if d.StackBasePart != sb.Part || d.StackBaseSHA != sb.SHA && d.StackBaseSHA != sha {
+	if d.StackBasePart != sanitized.Part || d.StackBaseSHA != sanitized.SHA && d.StackBaseSHA != sha {
 		return errors.New("изменился состав принятой базы запуска")
 	}
 	d.StackBaseSHA, d.BaseRef = sha, sha
