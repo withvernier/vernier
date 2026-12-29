@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,8 +17,9 @@ import (
 )
 
 const (
-	chatReviewStaleErrMsg  = "Состояние задачи обновилось — откройте /pending, чтобы увидеть актуальные решения."
-	chatActionCardStaleMsg = "Карточка #%d устарела или уже обработана — откройте /pending для актуального списка."
+	chatReviewStaleErrMsg      = "Состояние задачи обновилось — откройте /pending, чтобы увидеть актуальные решения."
+	chatActionCardStaleMsg     = "Карточка #%d устарела или уже обработана — откройте /pending для актуального списка."
+	chatQuestionUnavailableMsg = "Вопрос #%d не найден или уже закрыт — откройте /pending для актуального списка."
 )
 
 type chatQuestionLetterDetail struct {
@@ -160,6 +162,30 @@ func formatChatReviewAlreadyDecided(reviewID int64) string {
 
 func formatChatCardAlreadyProcessed(cardID int64) string {
 	return fmt.Sprintf("✅ Карточка #%d уже обработана ранее.", cardID)
+}
+
+// AnswerQuestion records an operator answer to a pending Desk question and
+// maps missing/already-resolved errors to a human-readable fail-closed Russian error.
+func (b *ChatDeskBridge) AnswerQuestion(ctx context.Context, taskKey, questionID, text string) (string, error) {
+	q, err := b.queries()
+	letterID, pErr := strconv.ParseInt(strings.TrimSpace(questionID), 10, 64)
+	if err := cmp.Or(err, pErr); err != nil || letterID <= 0 {
+		return "", cmp.Or(err, errors.New("chat bridge: invalid question_id"))
+	}
+	if b.deps.ApplyAnswer == nil {
+		return "", errors.New("chat bridge: apply answer callback unavailable")
+	}
+	rev, rErr := q.GetDeskRev(ctx)
+	if rErr != nil {
+		return "", rErr
+	}
+	if err := b.deps.ApplyAnswer(ChatOperatorContext(ctx), strings.TrimSpace(taskKey), letterID, strings.TrimSpace(text), rev); err != nil {
+		if isAlreadyResolvedChatErr(err) {
+			return "", fmt.Errorf(chatQuestionUnavailableMsg, letterID)
+		}
+		return "", err
+	}
+	return fmt.Sprintf("Ответ на вопрос #%d записан.", letterID), nil
 }
 
 // GetQuestionOptions loads public answer options for a persisted Desk question

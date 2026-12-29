@@ -108,6 +108,9 @@ func TestChatBridgePendingRenderAndInlineButtonsAllCategories(t *testing.T) {
 		"**Предложение #41**",
 		"Входящее предложение 1",
 		"**💬 Вопросы (A1)**",
+		"1. JSON",
+		"2. Protobuf",
+		"3. MsgPack",
 	} {
 		if !strings.Contains(rep.Text, want) {
 			t.Fatalf("/pending markdown missing %q:\n%s", want, rep.Text)
@@ -349,5 +352,95 @@ func TestChatBridgePendingProposalActionTakeDismissDedupAndFailClosed(t *testing
 	}, pluginapi.NotifyRedactionSummary)
 	if n, err := offBridge.PollOnce(ctx); err != nil || n != 0 || len(offFacade.proposalDecisions) != 0 || len(offClient.replies) != 0 {
 		t.Fatalf("remote=false proposal callback must fail closed: n=%d err=%v decs=%v replies=%+v", n, err, offFacade.proposalDecisions, offClient.replies)
+	}
+}
+
+func TestChatBridgePendingA1QuestionOptionsAndRedaction(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	ctx := context.Background()
+
+	makeFacade := func() *fakePendingProposalFacade {
+		return &fakePendingProposalFacade{
+			fakeDeskChatFacade: fakeDeskChatFacade{
+				pendingItems: []ChatPendingItem{
+					{GateLevel: "A1", Kind: "question", TaskKey: "VRN-1407", Title: "Какой движок БД выбрать?", QuestionID: "81", Rev: 70, Confidentiality: "public"},
+					{GateLevel: "A1", Kind: "question", TaskKey: "VRN-1408", Title: "Свободный вопрос без вариантов", QuestionID: "82", Rev: 70, Confidentiality: "public"},
+					{GateLevel: "A1", Kind: "question", TaskKey: "VRN-1409", Title: "Секретный вопрос", QuestionID: "83", Rev: 70, Confidentiality: "private"},
+				},
+				questionOpts: map[string][]string{
+					"81": {"PostgreSQL", "SQLite", "DuckDB"},
+					"83": {"SecretOpt1", "SecretOpt2"},
+				},
+			},
+		}
+	}
+
+	// 1. Summary mode renders numbered A1 options in /pending text even when remote buttons are disabled.
+	summaryClient := &fakeChatPluginClient{
+		batches: []fakeChatPollBatch{{res: pluginapi.ChatPollOnceResult{
+			NextCursor: "500",
+			Events: []pluginapi.ChatInboundEvent{
+				{Kind: pluginapi.ChatEventKindCommand, EventID: "e-a1-sum", MessageID: "m-a1-sum", UserID: "42", ChannelID: "42", ChannelScope: pluginapi.ChatChannelScopePrivate, Command: "pending"},
+			},
+		}}},
+	}
+	summaryBridge := newTestChatBridgeCustom(t, summaryClient, makeFacade(), plugins.IngressPolicy{
+		AllowedUsers:         map[string]bool{"42": true},
+		AllowedChannelID:     "42",
+		AllowRemoteDecisions: false,
+	}, pluginapi.NotifyRedactionSummary)
+	if n, err := summaryBridge.PollOnce(ctx); err != nil || n != 1 {
+		t.Fatalf("PollOnce(summary) = (%d, %v), want (1, nil)", n, err)
+	}
+	sumRep := summaryClient.replies[0]
+	assertNoHTMLTags(t, "pending_a1_summary", sumRep.Text)
+	if err := (ChatSemanticMessage{Text: sumRep.Text, Format: sumRep.Format, Buttons: sumRep.Buttons}).Validate(); err != nil {
+		t.Fatalf("ChatSemanticMessage.Validate(summary): %v", err)
+	}
+	for _, want := range []string{
+		"Какой движок БД выбрать?",
+		"  1. PostgreSQL",
+		"  2. SQLite",
+		"  3. DuckDB",
+		"Свободный вопрос без вариантов",
+	} {
+		if !strings.Contains(sumRep.Text, want) {
+			t.Fatalf("summary /pending missing %q:\n%s", want, sumRep.Text)
+		}
+	}
+	for _, hidden := range []string{"VRN-1409", "Секретный вопрос", "#83", "SecretOpt1", "SecretOpt2"} {
+		if strings.Contains(sumRep.Text, hidden) {
+			t.Fatalf("summary /pending leaked private item %q:\n%s", hidden, sumRep.Text)
+		}
+	}
+
+	// 2. Metadata-only redaction hides both question title and numbered options fail-closed.
+	metaClient := &fakeChatPluginClient{
+		batches: []fakeChatPollBatch{{res: pluginapi.ChatPollOnceResult{
+			NextCursor: "501",
+			Events: []pluginapi.ChatInboundEvent{
+				{Kind: pluginapi.ChatEventKindCommand, EventID: "e-a1-meta", MessageID: "m-a1-meta", UserID: "42", ChannelID: "42", ChannelScope: pluginapi.ChatChannelScopePrivate, Command: "pending"},
+			},
+		}}},
+	}
+	metaBridge := newTestChatBridgeCustom(t, metaClient, makeFacade(), plugins.IngressPolicy{
+		AllowedUsers:         map[string]bool{"42": true},
+		AllowedChannelID:     "42",
+		AllowRemoteDecisions: true,
+	}, pluginapi.NotifyRedactionMetadataOnly)
+	if n, err := metaBridge.PollOnce(ctx); err != nil || n != 1 {
+		t.Fatalf("PollOnce(metadata_only) = (%d, %v), want (1, nil)", n, err)
+	}
+	metaRep := metaClient.replies[0]
+	if !strings.Contains(metaRep.Text, "#81") || !strings.Contains(metaRep.Text, "VRN-1407") {
+		t.Fatalf("metadata_only /pending must still list public metadata #81/VRN-1407:\n%s", metaRep.Text)
+	}
+	for _, redacted := range []string{"Какой движок БД выбрать?", "PostgreSQL", "SQLite", "DuckDB", "SecretOpt1", "VRN-1409"} {
+		if strings.Contains(metaRep.Text, redacted) {
+			t.Fatalf("metadata_only /pending leaked %q:\n%s", redacted, metaRep.Text)
+		}
+	}
+	if len(metaRep.Buttons) != 0 {
+		t.Fatalf("metadata_only /pending must not attach A1 option buttons, got %+v", metaRep.Buttons)
 	}
 }
