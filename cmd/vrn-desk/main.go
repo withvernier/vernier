@@ -77,7 +77,7 @@ func classifyServeError(err error) (string, int) {
 	if err == nil {
 		return "", 0
 	}
-	if strings.Contains(err.Error(), "каталог привязан к другому проекту") {
+	if errors.Is(err, desk.ErrDataDirProjectMismatch) {
 		return errCodeProjectDirConflict, exitCodeProjectDirConflict
 	}
 	return "", 1

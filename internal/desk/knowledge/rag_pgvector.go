@@ -73,6 +73,12 @@ func (s *pgvectorState) resetCache() {
 	s.syncedModel = ""
 }
 
+func isPGUndefinedTypeError(err error) bool {
+	var pgErr *pgconn.PgError
+	// 42704: undefined_object (e.g. type "vector" does not exist)
+	return errors.As(err, &pgErr) && pgErr.Code == "42704"
+}
+
 // RegisterPGVectorTypes registers pgvector codecs on a pgx connection when the
 // vector extension type exists on the database search_path. On zero-config
 // local PostgreSQL 17 without pgvector it returns (false, nil).
@@ -83,14 +89,32 @@ func RegisterPGVectorTypes(ctx context.Context, conn *pgx.Conn) (bool, error) {
 	if _, ok := conn.TypeMap().TypeForName("vector"); ok {
 		return true, nil
 	}
-	err := pgxvec.RegisterTypes(ctx, conn)
-	if err == nil {
-		return true, nil
+	inTx := conn.PgConn() != nil && conn.PgConn().TxStatus() == 'T'
+	if inTx {
+		if _, err := conn.Exec(ctx, "SAVEPOINT vrn_pgvector_probe"); err != nil {
+			return false, err
+		}
 	}
-	if strings.Contains(err.Error(), "vector type not found") {
-		return false, nil
+	_, loadErr := conn.LoadType(ctx, "vector")
+	if inTx {
+		if loadErr != nil {
+			_, _ = conn.Exec(ctx, "ROLLBACK TO SAVEPOINT vrn_pgvector_probe")
+		}
+		_, _ = conn.Exec(ctx, "RELEASE SAVEPOINT vrn_pgvector_probe")
 	}
-	return false, err
+	if loadErr != nil {
+		if isPGUndefinedTypeError(loadErr) {
+			return false, nil
+		}
+		var pgErr *pgconn.PgError
+		if errors.As(loadErr, &pgErr) || errors.Is(loadErr, context.Canceled) || errors.Is(loadErr, context.DeadlineExceeded) || conn.IsClosed() {
+			return false, loadErr
+		}
+	}
+	if err := pgxvec.RegisterTypes(ctx, conn); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func registerPGVectorConn(ctx context.Context, conn *pgx.Conn, extSchema string) (bool, error) {

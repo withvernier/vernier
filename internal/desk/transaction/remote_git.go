@@ -18,6 +18,7 @@ import (
 	"vernier/internal/desk/reviewpolicy"
 	"vernier/internal/desk/runtime"
 	"vernier/internal/gitcheck"
+	gitmerge "vernier/internal/gitcheck/merge"
 	"vernier/internal/runtimeconfig"
 )
 
@@ -380,7 +381,7 @@ func isRemoteBranchTipMismatchErr(err error) bool {
 	if err == nil {
 		return false
 	}
-	return errors.Is(err, stale) || strings.Contains(err.Error(), "вершины веток изменились")
+	return errors.Is(err, stale) || errors.Is(err, gitmerge.ErrBranchHeadsChanged)
 }
 
 func remoteCandidateInput(ctx context.Context, c Command, r gitcheck.Repository, submitting bool) merge.Candidate {

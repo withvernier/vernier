@@ -341,19 +341,10 @@ func TestOpenProjectAutoDetectsDevelopBranch(t *testing.T) {
 	runGit := func(args ...string) {
 		t.Helper()
 		cmd := exec.CommandContext(t.Context(), "git", append([]string{
-			"-C", repoDir,
-			"-c", "core.hooksPath=/dev/null",
-			"-c", "commit.gpgSign=false",
-			"-c", "user.name=Test",
-			"-c", "user.email=test@example.invalid",
+			"-C", repoDir, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false",
+			"-c", "user.name=Test", "-c", "user.email=test@example.invalid",
 		}, args...)...)
-		cmd.Env = []string{
-			"PATH=" + os.Getenv("PATH"),
-			"HOME=" + os.Getenv("HOME"),
-			"LC_ALL=C",
-			"GIT_CONFIG_GLOBAL=/dev/null",
-			"GIT_CONFIG_NOSYSTEM=1",
-		}
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "LC_ALL=C", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
@@ -395,7 +386,7 @@ func TestOpenProjectAutoDetectsDevelopBranch(t *testing.T) {
 
 func TestWriteServeErrorMachineReadableProjectConflict(t *testing.T) {
 	var conflictBuf bytes.Buffer
-	conflictErr := errors.New("каталог привязан к другому проекту или режиму. Проверьте -data, -project, -repo и -branch")
+	conflictErr := desk.ErrDataDirProjectMismatch
 	exitCode := writeServeError(&conflictBuf, conflictErr)
 	if exitCode != exitCodeProjectDirConflict {
 		t.Fatalf("expected exit code %d, got %d", exitCodeProjectDirConflict, exitCode)
@@ -428,6 +419,23 @@ func TestWriteServeErrorMachineReadableProjectConflict(t *testing.T) {
 	}
 	if !strings.Contains(genericBuf.String(), "address already in use") {
 		t.Fatalf("expected generic human message, got %q", genericBuf.String())
+	}
+}
+
+func TestClassifyServeError(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		code string
+		exit int
+	}{
+		{nil, "", 0},
+		{desk.ErrDataDirProjectMismatch, errCodeProjectDirConflict, exitCodeProjectDirConflict},
+		{errors.Join(errors.New("open"), desk.ErrDataDirProjectMismatch), errCodeProjectDirConflict, exitCodeProjectDirConflict},
+		{errors.New("каталог привязан к другому проекту"), "", 1},
+	} {
+		if c, e := classifyServeError(tc.err); c != tc.code || e != tc.exit {
+			t.Fatalf("classifyServeError(%v) = (%q, %d), want (%q, %d)", tc.err, c, e, tc.code, tc.exit)
+		}
 	}
 }
 
