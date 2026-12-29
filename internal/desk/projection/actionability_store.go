@@ -3,6 +3,7 @@ package projection
 import (
 	"context"
 	"fmt"
+	"reflect"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -39,21 +40,51 @@ type actionabilityQueryDB struct {
 	ActionabilityQuerier
 }
 
+func (q actionabilityQueryDB) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if isNilActionabilityQuerier(q.ActionabilityQuerier) {
+		return nil, fmt.Errorf("actionability querier is nil")
+	}
+	return q.ActionabilityQuerier.Query(ctx, sql, args...)
+}
+
+type errActionabilityRow struct {
+	err error
+}
+
+func (r errActionabilityRow) Scan(...any) error {
+	return r.err
+}
+
 func (actionabilityQueryDB) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
 	return pgconn.CommandTag{}, fmt.Errorf("actionability querier does not support Exec")
 }
 
 func (actionabilityQueryDB) QueryRow(context.Context, string, ...any) pgx.Row {
-	panic("actionability querier does not support QueryRow")
+	return errActionabilityRow{err: fmt.Errorf("actionability querier does not support QueryRow")}
 }
 
 func (actionabilityQueryDB) CopyFrom(context.Context, pgx.Identifier, []string, pgx.CopyFromSource) (int64, error) {
 	return 0, fmt.Errorf("actionability querier does not support CopyFrom")
 }
 
+func isNilActionabilityQuerier(db ActionabilityQuerier) bool {
+	if db == nil {
+		return true
+	}
+	switch v := reflect.ValueOf(db); v.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Ptr, reflect.Slice:
+		return v.IsNil()
+	default:
+		return false
+	}
+}
+
 // LoadTaskActionability projects the page and totals from one PostgreSQL
 // statement snapshot. SQL loads facts, while the pure projection assigns groups.
 func LoadTaskActionability(ctx context.Context, db ActionabilityQuerier, opts ActionabilityListOptions) (TaskActionabilityPage, error) {
+	if isNilActionabilityQuerier(db) {
+		return TaskActionabilityPage{}, fmt.Errorf("actionability querier is nil")
+	}
 	if opts.Offset < 0 || opts.Limit < 0 {
 		return TaskActionabilityPage{}, fmt.Errorf("actionability offset and limit must be non-negative")
 	}
@@ -150,6 +181,9 @@ func collectActionabilityFacts(rows []dbgen.LoadTaskActionabilityRow, opts Actio
 func loadOpenQuestionTasks(ctx context.Context, db ActionabilityQuerier, factsList []TaskActionabilityFacts) (map[string]bool, error) {
 	if len(factsList) == 0 {
 		return nil, nil
+	}
+	if isNilActionabilityQuerier(db) {
+		return nil, fmt.Errorf("actionability querier is nil")
 	}
 	dbtx, ok := db.(dbgen.DBTX)
 	if !ok {

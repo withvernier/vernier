@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -32,6 +33,7 @@ import (
 	"vernier/internal/desk/transaction"
 	"vernier/internal/desk/workspace"
 	"vernier/internal/gitcheck"
+	"vernier/internal/plugins"
 	"vernier/internal/schedule"
 	"vernier/pkg/pluginapi"
 )
@@ -570,7 +572,10 @@ func pushTelegramActionCards(ctx context.Context, a *App, cards []coordination.C
 	}
 	for _, c := range cards {
 		if c.ID > 0 && c.Status == "pending" && !strings.EqualFold(strings.TrimSpace(c.Confidentiality), "private") {
-			_ = rt.TelegramBridge().NotifyActionCard(ctx, plugindesk.TelegramActionCard{ID: c.ID, Kind: c.Kind, RiskLevel: c.RiskLevel, TaskKey: c.TaskKey, Part: c.PartKey, Title: c.Title, Summary: c.Summary, Confidentiality: c.Confidentiality}, "live")
+			if err := rt.TelegramBridge().NotifyActionCard(ctx, plugindesk.TelegramActionCard{ID: c.ID, Kind: c.Kind, RiskLevel: c.RiskLevel, TaskKey: c.TaskKey, Part: c.PartKey, Title: c.Title, Summary: c.Summary, Confidentiality: c.Confidentiality}, "live"); err != nil && !errors.Is(ctx.Err(), context.Canceled) {
+				safeErr, _ := plugins.SanitizeEgressText(err.Error())
+				log.Printf("desk: telegram notify action card failed (card=%d kind=%s task=%s part=%s): %s", c.ID, c.Kind, c.TaskKey, c.PartKey, safeErr)
+			}
 		}
 	}
 }

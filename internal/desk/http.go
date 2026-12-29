@@ -23,6 +23,7 @@ import (
 	"vernier/internal/desk/knowledge"
 	"vernier/internal/desk/orchestration/branches"
 	"vernier/internal/desk/orchestration/coordination"
+	"vernier/internal/desk/pgops"
 	"vernier/internal/desk/plugindesk"
 	"vernier/internal/desk/routes"
 	"vernier/internal/desk/runtime"
@@ -228,7 +229,9 @@ func publishChangeResult(ctx context.Context, a *App, c Command, result *transac
 	if (c.Action == "approve" || c.Action == "decide_batch") && a.db != nil && len(a.repos) > 0 && ctx.Err() == nil && os.Getenv("VRN_GIT_AUTO_FETCH") != "1" {
 		obsCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
-		_ = a.mergeService().ObserveGit(obsCtx)
+		if err := a.mergeService().ObserveGit(obsCtx); err != nil && ctx.Err() == nil {
+			pgops.LogNonFatalErrf(err, "observe git (action=%s rev=%d task=%s request=%d)", c.Action, nextRev, result.Task, result.Request)
+		}
 	}
 }
 
